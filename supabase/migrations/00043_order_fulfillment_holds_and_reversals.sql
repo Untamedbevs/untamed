@@ -13,11 +13,11 @@
 --    trade account, cancelled). loyalty_orders.points_hold_reason (00028) has
 --    been there for this; loyalty_award_order now honours it, and staff can
 --    release a hold. The eligibility holds are set only when the app is
---    configured to (REWARDS_ELIGIBILITY_ENFORCED, off by default). An order
---    that is already cancelled when it is saved (by its sale status, or
---    because every one of its retailer sales was cancelled) is held as
---    'cancelled' and never credited. A cancelled order's hold cannot be
---    released.
+--    configured to (REWARDS_ELIGIBILITY_ENFORCED, off by default). The app
+--    holds an order whose sale status is already cancelled, or does not
+--    confirm payment, when it is saved. A cancelled order's hold cannot be
+--    released. Shipments never decide an order's points: an order whose
+--    shipments are all cancelled is shown to staff, who decide.
 --
 -- 3. Reversals. loyalty_reverse_order takes back the points an order earned
 --    when it is refunded or cancelled, at most once, never below zero. Nothing
@@ -381,9 +381,8 @@ $$;
 -- points_hold_reason. A new order saved with a hold reason returns 'held' and
 -- earns nothing. A retry never clears a hold (only staff release one), and
 -- fills in the ship state and retailer sale ids when the saved order lacks
--- them. Shipment events that arrived before the order are attached to it;
--- when they show the order cancelled, an order not yet credited is held as
--- 'cancelled' instead.
+-- them. Shipment events that arrived before the order are attached to it
+-- (for its fulfillment status only; they never decide its points).
 CREATE OR REPLACE FUNCTION loyalty_credit_online_order(p_order JSONB, p_member_id UUID)
 RETURNS TABLE (result TEXT, order_id UUID, points INTEGER)
 LANGUAGE plpgsql
@@ -450,18 +449,6 @@ BEGIN
     FROM loyalty_orders o
     WHERE o.id = v_order_id AND s.order_id IS NULL AND s.retailer_sale_id = ANY (o.retailer_sale_ids);
     PERFORM loyalty_refresh_order_fulfillment(v_order_id);
-  END IF;
-
-  -- Every retailer sale of this order was cancelled: if it has not earned
-  -- yet, it never does.
-  IF EXISTS (
-    SELECT 1 FROM loyalty_orders o
-    WHERE o.id = v_order_id AND o.fulfillment_status = 'cancelled' AND NOT o.points_claimed
-  ) THEN
-    UPDATE loyalty_orders o
-    SET points_hold_reason = COALESCE(o.points_hold_reason, 'cancelled')
-    WHERE o.id = v_order_id;
-    v_hold := COALESCE(v_hold, 'cancelled');
   END IF;
 
   IF v_new THEN

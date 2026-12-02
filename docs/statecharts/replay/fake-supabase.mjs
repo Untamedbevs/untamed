@@ -113,6 +113,7 @@ class Query {
       }
       if (op === 'eq') return (r) => String(r[column] ?? '') === unquote(value)
       if (op === 'is' && value === 'null') return (r) => (r[column] ?? null) === null
+      if (op === 'not' && value === 'is.null') return (r) => (r[column] ?? null) !== null
       if (op === 'lt') return (r) => r[column] != null && r[column] < unquote(value)
       if (op === 'lte') return (r) => r[column] != null && r[column] <= unquote(value)
       if (op === 'gt') return (r) => r[column] != null && r[column] > unquote(value)

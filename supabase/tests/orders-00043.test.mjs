@@ -346,20 +346,28 @@ if (PGlite) {
     assert.deepEqual([both.fulfillment_status, both.all_cancelled], ['cancelled', true])
   })
 
-  test('R6: an order whose every retailer sale was cancelled before it arrived is saved held, not credited', async () => {
+  test('final check 5: shipments that arrive before the order never decide its points', async () => {
     const m = await member()
     await ship({ accelpay_shipment_id: 5701, retailer_sale_id: 8701, status: 'info_received', cancelled: true })
     const order = await credit(m.email, m.id, { retailer_sale_ids: [8701] })
-    assert.deepEqual([order.result, order.points], ['held', 0])
+    assert.deepEqual([order.result, order.points], ['credited', 4000])
     const o = await orderRow(order.saleId)
-    assert.equal(o.points_hold_reason, 'cancelled')
-    assert.equal(o.fulfillment_status, 'cancelled')
-    assert.equal(await balance(m.id), 0)
-    assert.equal((await one('SELECT loyalty_award_order($1, $2) AS pts', [o.id, m.id])).pts, 0)
+    assert.equal(o.points_hold_reason, null)
+    assert.equal(o.fulfillment_status, 'cancelled', 'shown for staff to check')
+    assert.equal(await balance(m.id), 4000)
+  })
 
-    // One retailer of two cancelled early: the order is credited as usual.
-    await ship({ accelpay_shipment_id: 5702, retailer_sale_id: 8702, cancelled: true })
-    assert.equal((await credit(m.email, m.id, { retailer_sale_ids: [8702, 8703] })).result, 'credited')
+  test('final check 5: a shipment saved without its order (the two raced) is attached by the next delivery, and touches no points', async () => {
+    const m = await member()
+    const order = await credit(m.email, m.id, { retailer_sale_ids: [8801] })
+    // As if the shipment looked for its order before the order's row was committed.
+    await db.query(`INSERT INTO loyalty_order_shipments (accelpay_shipment_id, retailer_sale_id, order_id, status, cancelled) VALUES (5801, 8801, NULL, 'in_transit', false)`)
+    assert.equal(await balance(m.id), 4000)
+    await credit(m.email, m.id, { accelpay_sale_id: order.saleId, retailer_sale_ids: [8801] })
+    const o = await orderRow(order.saleId)
+    assert.equal((await one('SELECT order_id FROM loyalty_order_shipments WHERE accelpay_shipment_id = 5801')).order_id, o.id)
+    assert.equal(o.fulfillment_status, 'in_transit')
+    assert.equal(await balance(m.id), 4000)
   })
 
   test('R6: the hold on a cancelled or reversed order cannot be released', async () => {

@@ -126,3 +126,15 @@ test('search input is treated as text or a sale number, never as filter syntax',
   assert.equal(parseOrderFilter('held; drop table'), 'all')
   assert.equal(parseOrderFilter(null), 'all')
 })
+
+test('final check 5: an order whose shipments were all cancelled is listed under Cancelled, for staff to decide', async () => {
+  const db = setup('admin')
+  db.tables.loyalty_orders.push(
+    { id: 'o1', accelpay_sale_id: 1, email: 'a@example.com', status: 'processing', points_awarded: 4000, points_claimed: true, points_hold_reason: null, created_at: '2026-11-01T00:00:00Z', fulfillment_status: 'cancelled', cancelled_at: null, retailer_sale_ids: [] },
+    { id: 'o2', accelpay_sale_id: 2, email: 'b@example.com', status: 'refunded', points_awarded: 4000, points_claimed: true, points_hold_reason: null, created_at: '2026-11-02T00:00:00Z', fulfillment_status: null, cancelled_at: '2026-11-03T00:00:00Z', retailer_sale_ids: [] },
+    { id: 'o3', accelpay_sale_id: 3, email: 'c@example.com', status: 'processing', points_awarded: 4000, points_claimed: true, points_hold_reason: null, created_at: '2026-11-04T00:00:00Z', fulfillment_status: 'delivered', cancelled_at: null, retailer_sale_ids: [] },
+  )
+  const body = await (await get('?filter=cancelled')).json()
+  assert.deepEqual(body.orders.map((o) => o.accelpay_sale_id).sort(), [1, 2])
+  assert.equal(body.counts.cancelled, 2)
+})

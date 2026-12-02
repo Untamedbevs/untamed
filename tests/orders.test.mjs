@@ -174,31 +174,6 @@ test('fulfillment webhook: a shipment without ids is acknowledged and never read
   assert.equal(db.tables.loyalty_orders.length, 0)
 })
 
-test('fulfillment webhook: when every shipment is cancelled, staff are told and (by default) points stay', async () => {
-  const db = freshDb()
-  await inProduction({}, () => ordersWebhook.POST(hook('untamed-orders', liveSale(1001, { retailerSaleId: 6001 }))))
-  await inProduction({}, () => fulfillment.POST(hook('untamed-order-fulfillment', liveShipment(7001, 6001, 'info_received', { cancelled: true }))))
-  const [order] = db.tables.loyalty_orders
-  assert.equal(order.fulfillment_status, 'cancelled')
-  assert.ok(order.cancelled_at)
-  assert.equal(order.points_reversed_at, null)
-  assert.equal(db.tables.loyalty_members[0].points_balance, 4800)
-  assert.equal(db.log.filter((q) => q.fn === 'ops_record_alert').length, 1)
-})
-
-test('fulfillment webhook: with automatic reversal on, a cancelled order gives its points back once', async () => {
-  const db = freshDb()
-  await inProduction({}, () => ordersWebhook.POST(hook('untamed-orders', liveSale(1001, { retailerSaleId: 6001 }))))
-  for (let i = 0; i < 2; i++) {
-    await inProduction({ ORDERS_REVERSE_POINTS_ON_REFUND: 'true' }, () =>
-      fulfillment.POST(hook('untamed-order-fulfillment', liveShipment(7001, 6001, 'info_received', { cancelled: true, updatedAt: 1790000500 + i })))
-    )
-  }
-  assert.equal(db.tables.loyalty_members[0].points_balance, 0)
-  assert.deepEqual(db.tables.loyalty_transactions.map((t) => [t.type, t.points]), [['online_order', 4800], ['reversal', -4800]])
-  assert.equal(db.tables.loyalty_orders[0].points_reversed, 4800)
-})
-
 test('fulfillment webhook: before migration 00043 the event is stored and acknowledged, with an alert', async () => {
   const db = freshDb()
   delete db.functions.loyalty_record_shipment
@@ -305,59 +280,6 @@ test('R5: a reversal that fails answers 500, and the redelivery reverses it (the
   assert.ok(db.tables.loyalty_orders[0].points_reversed_at)
 })
 
-test('R5: a cancellation whose reversal failed is settled by the hourly sweep', async () => {
-  const db = freshDb()
-  await inProduction(REVERSE_ON, () => ordersWebhook.POST(hook('untamed-orders', liveSale(1001, { retailerSaleId: 6001 }))))
-  failingOnce(db, 'loyalty_reverse_order')
-  const failed = await inProduction(REVERSE_ON, () => fulfillment.POST(hook('untamed-order-fulfillment', liveShipment(7001, 6001, 'info_received', { cancelled: true }))))
-  assert.equal(failed.status, 500)
-  assert.equal(db.tables.loyalty_members[0].points_balance, 4800)
-
-  assert.equal(await inProduction({}, () => settlePendingCancellations(db)), 0, 'with automatic reversal off the sweep leaves points alone')
-  assert.equal(await inProduction(REVERSE_ON, () => settlePendingCancellations(db)), 1)
-  assert.equal(db.tables.loyalty_members[0].points_balance, 0)
-  assert.equal(await inProduction(REVERSE_ON, () => settlePendingCancellations(db)), 0, 'and only once')
-})
-
-test('R5: an older shipment retry still settles a cancellation whose reversal failed', async () => {
-  const db = freshDb()
-  await inProduction(REVERSE_ON, () => ordersWebhook.POST(hook('untamed-orders', liveSale(1001, { retailerSaleId: 6001 }))))
-  failingOnce(db, 'loyalty_reverse_order')
-  await inProduction(REVERSE_ON, () => fulfillment.POST(hook('untamed-order-fulfillment', liveShipment(7001, 6001, 'info_received', { cancelled: true, updatedAt: 1790000900 }))))
-  const older = await inProduction(REVERSE_ON, () => fulfillment.POST(hook('untamed-order-fulfillment', liveShipment(7001, 6001, 'info_received', { updatedAt: 1790000100 }))))
-  assert.equal((await older.json()).result, 'stale')
-  assert.equal(db.tables.loyalty_members[0].points_balance, 0)
-})
-
-test('R6: one retailer cancelling does not cancel an order another retailer has not shipped yet', async () => {
-  const db = freshDb()
-  await inProduction(REVERSE_ON, () => ordersWebhook.POST(hook('untamed-orders', twoRetailerSale(1001, 6001, 6002))))
-  await inProduction(REVERSE_ON, () => fulfillment.POST(hook('untamed-order-fulfillment', liveShipment(7001, 6001, 'info_received', { cancelled: true }))))
-  let [order] = db.tables.loyalty_orders
-  assert.equal(order.cancelled_at, null)
-  assert.notEqual(order.fulfillment_status, 'cancelled')
-  assert.equal(db.tables.loyalty_members[0].points_balance, 4800)
-
-  await inProduction(REVERSE_ON, () => fulfillment.POST(hook('untamed-order-fulfillment', liveShipment(7002, 6002, 'info_received', { cancelled: true }))))
-  ;[order] = db.tables.loyalty_orders
-  assert.equal(order.fulfillment_status, 'cancelled')
-  assert.ok(order.cancelled_at)
-  assert.equal(db.tables.loyalty_members[0].points_balance, 0)
-})
-
-test('R6: a cancelled shipment that arrives before its order keeps the order from earning', async () => {
-  const db = freshDb()
-  await inProduction({}, () => fulfillment.POST(hook('untamed-order-fulfillment', liveShipment(7001, 6001, 'info_received', { cancelled: true }))))
-  const response = await inProduction({}, () => ordersWebhook.POST(hook('untamed-orders', liveSale(1001, { retailerSaleId: 6001 }))))
-  assert.equal((await response.json()).result, 'held')
-  const [order] = db.tables.loyalty_orders
-  assert.equal(order.fulfillment_status, 'cancelled')
-  assert.ok(order.cancelled_at)
-  assert.equal(order.points_claimed, false)
-  assert.deepEqual(db.tables.loyalty_transactions, [])
-  assert.equal(db.tables.loyalty_members[0].points_balance, 0)
-})
-
 test('R3: a sale already cancelled when first seen never earns, whatever the reversal setting', async () => {
   for (const env of [{}, REVERSE_ON]) {
     const db = freshDb()
@@ -448,4 +370,51 @@ test('final check 3: a sale earns only with a status that confirms payment; othe
     assert.equal((await response.json()).result, 'credited', status)
     assert.equal(db.tables.loyalty_members[0].points_balance, 4800)
   }
+})
+
+// ---------------------------------------------------------------------------
+// Final check, item 5: shipments never cancel an order or touch its points; staff are flagged.
+// ---------------------------------------------------------------------------
+
+test('final check 5: when every shipment we know of is cancelled, nothing is cancelled or reversed; staff are flagged', async () => {
+  for (const env of [{}, REVERSE_ON]) {
+    const db = freshDb()
+    await inProduction(env, () => ordersWebhook.POST(hook('untamed-orders', liveSale(1001, { retailerSaleId: 6001 }))))
+    for (let i = 0; i < 2; i++) {
+      const response = await inProduction(env, () =>
+        fulfillment.POST(hook('untamed-order-fulfillment', liveShipment(7001, 6001, 'info_received', { cancelled: true, updatedAt: 1790000500 + i })))
+      )
+      assert.equal(response.status, 200)
+    }
+    const [order] = db.tables.loyalty_orders
+    assert.equal(order.fulfillment_status, 'cancelled', 'shown in Admin > Orders')
+    assert.equal(order.cancelled_at, null, 'the order is not marked cancelled')
+    assert.equal(order.points_reversed_at, null)
+    assert.equal(db.tables.loyalty_members[0].points_balance, 4800, 'points untouched, even with automatic reversal on')
+    assert.deepEqual(db.tables.loyalty_transactions.map((t) => t.type), ['online_order'])
+    const flags = db.log.filter((q) => q.fn === 'ops_record_alert')
+    assert.ok(flags.length >= 1, 'staff are told to check it')
+  }
+})
+
+test('final check 5: a cancelled shipment that arrives before its order changes nothing about the order\'s points', async () => {
+  const db = freshDb()
+  await inProduction({}, () => fulfillment.POST(hook('untamed-order-fulfillment', liveShipment(7001, 6001, 'info_received', { cancelled: true }))))
+  const response = await inProduction({}, () => ordersWebhook.POST(hook('untamed-orders', liveSale(1001, { retailerSaleId: 6001 }))))
+  assert.equal((await response.json()).result, 'credited')
+  const [order] = db.tables.loyalty_orders
+  assert.equal(order.fulfillment_status, 'cancelled')
+  assert.equal(order.cancelled_at, null)
+  assert.equal(db.tables.loyalty_members[0].points_balance, 4800)
+})
+
+test('final check 5: a reversal for a refunded sale that fails is still settled by the hourly sweep', async () => {
+  const db = freshDb()
+  await inProduction(REVERSE_ON, () => ordersWebhook.POST(hook('untamed-orders', liveSale(1001))))
+  failingOnce(db, 'loyalty_reverse_order')
+  assert.equal((await inProduction(REVERSE_ON, () => ordersWebhook.POST(hook('untamed-orders', liveSale(1001, { status: 'refunded' }))))).status, 500)
+  assert.equal(await inProduction({}, () => settlePendingCancellations(db)), 0, 'with automatic reversal off the sweep leaves points alone')
+  assert.equal(await inProduction(REVERSE_ON, () => settlePendingCancellations(db)), 1)
+  assert.equal(db.tables.loyalty_members[0].points_balance, 0)
+  assert.equal(await inProduction(REVERSE_ON, () => settlePendingCancellations(db)), 0, 'and only once')
 })

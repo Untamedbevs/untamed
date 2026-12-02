@@ -12,6 +12,12 @@ export const ORDER_PAGE_SIZE = 50
 /** An order with no shipment after this many days is listed under "Not shipped". */
 export const NOT_SHIPPED_AFTER_DAYS = 5
 
+/**
+ * "Cancelled": the sale was cancelled or refunded, or every shipment known
+ * for it was cancelled. Shipments never change points; staff decide.
+ */
+const CANCELLED_OR_SHIPMENTS_CANCELLED = 'cancelled_at.not.is.null,fulfillment_status.eq.cancelled'
+
 /** Columns that exist before migration 00043. */
 const BASE_COLUMNS =
   'id, accelpay_sale_id, member_id, email, status, subtotal_cents, total_cents, pack_count, points_awarded, points_claimed, points_hold_reason, ship_state, created_at'
@@ -101,7 +107,7 @@ export async function listOrders(
     if (search && 'email' in search) query = query.ilike('email', `%${escapeLike(search.email)}%`)
     if (options.filter === 'held') query = query.not('points_hold_reason', 'is', null)
     if (options.filter === 'unclaimed') query = query.eq('points_claimed', false).is('points_hold_reason', null)
-    if (withFulfillment && options.filter === 'cancelled') query = query.not('cancelled_at', 'is', null)
+    if (withFulfillment && options.filter === 'cancelled') query = query.or(CANCELLED_OR_SHIPMENTS_CANCELLED)
     if (withFulfillment && options.filter === 'not_shipped') {
       const cutoff = new Date(Date.now() - NOT_SHIPPED_AFTER_DAYS * 24 * 60 * 60 * 1000).toISOString()
       query = query.is('fulfillment_status', null).is('cancelled_at', null).lt('created_at', cutoff)
@@ -149,7 +155,7 @@ async function orderCounts(admin: SupabaseClient, migrationPending: boolean): Pr
     base(),
     base().not('points_hold_reason', 'is', null),
     base().eq('points_claimed', false).is('points_hold_reason', null),
-    migrationPending ? none : base().not('cancelled_at', 'is', null),
+    migrationPending ? none : base().or(CANCELLED_OR_SHIPMENTS_CANCELLED),
     migrationPending ? none : base().is('fulfillment_status', null).is('cancelled_at', null).lt('created_at', cutoff),
   ])
   const n = (result: { count: number | null; error: unknown }) => (result.error ? 0 : result.count ?? 0)

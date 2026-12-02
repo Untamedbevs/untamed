@@ -189,13 +189,11 @@ export async function handleOrderCancelled(admin: SupabaseClient, orderId: strin
   }
 }
 
-const ORDER_STATE_COLUMNS =
-  'id, status, cancelled_at, points_claimed, points_hold_reason, points_reversed_at, fulfillment_status'
+const ORDER_STATE_COLUMNS = 'id, status, cancelled_at, points_claimed, points_hold_reason, points_reversed_at'
 
 /**
  * Apply a sale status from a delivery to an order that is saved, and act on a
- * cancellation: the sale's own status, or every retailer sale cancelled (its
- * fulfillment status). A cancellation is acted on until it is settled (see
+ * cancellation of the sale. A cancellation is acted on until it is settled (see
  * cancellationUnsettled), so one that failed half-way is finished by the next
  * delivery. Throws when a step fails, so the delivery can be retried.
  */
@@ -224,13 +222,13 @@ export async function syncSaleStatus(
     if (updateError) throw new Error(`order status update failed: ${updateError.message}`)
   }
 
+  // Only the sale's own status cancels an order. Shipments never do (see
+  // recordShipment): staff are shown those.
   const why = isCancelledStatus(incoming)
     ? `AccelPay status "${incoming}"`
     : isCancelledStatus(order.status as string | null)
       ? `AccelPay status "${order.status}"`
-      : order.fulfillment_status === 'cancelled'
-        ? 'every shipment was cancelled'
-        : null
+      : null
   if (why && cancellationUnsettled(order as CancellationState)) {
     await handleOrderCancelled(admin, orderId, why)
   }
@@ -354,11 +352,31 @@ export type ShipmentResult =
   | { result: 'stale'; orderId: string | null }
 
 /**
+ * Staff are told that every shipment known for an order is cancelled. A
+ * retailer can cancel one label and ship a replacement, and a second box can
+ * still be on its way, so this never cancels the order or touches its points:
+ * staff check the order in AccelPay and reverse its points if it was refunded.
+ * The order is listed under "Cancelled" in Admin > Orders meanwhile.
+ */
+async function flagCancelledShipments(admin: SupabaseClient, orderId: string): Promise<void> {
+  const { data: order } = await admin.from('loyalty_orders').select('accelpay_sale_id').eq('id', orderId).maybeSingle()
+  const saleId = (order?.accelpay_sale_id as number | undefined) ?? null
+  await raiseOpsAlert({
+    kind: 'order',
+    severity: 'warning',
+    scope: 'orders',
+    message: `Every shipment known for order #${saleId ?? orderId} is marked cancelled by the retailer. Its points were not changed. Check the order in AccelPay; if it was cancelled or refunded, reverse its points in Admin > Orders.`,
+    details: { orderId, saleId },
+    dedupeKey: `order_shipments_cancelled:${orderId}`,
+  })
+}
+
+/**
  * Save a shipment event and update its order's fulfillment status, in one
  * locked call (`loyalty_record_shipment`). A shipment whose order is not
- * saved yet is kept ('unmatched') and attached when the order arrives. When
- * every retailer sale of an order has been heard from and every shipment is
- * cancelled, the order is treated as cancelled.
+ * saved yet is kept ('unmatched') and attached when the order arrives (or by
+ * the next delivery of either). Shipments never change points; when every
+ * shipment known for an order is cancelled, staff are told.
  */
 export async function recordShipment(admin: SupabaseClient, shipment: ParsedShipment): Promise<ShipmentResult> {
   const { data, error } = await admin.rpc('loyalty_record_shipment', {
@@ -383,11 +401,7 @@ export async function recordShipment(admin: SupabaseClient, shipment: ParsedShip
   if (!row) throw new Error('loyalty_record_shipment returned nothing')
 
   if (row.result === 'unmatched') return { result: 'unmatched' }
-  // A stale retry still finishes a cancellation an earlier delivery left half-done.
-  const cancelled = row.result === 'stale' ? row.fulfillment_status === 'cancelled' : row.all_cancelled
-  if (cancelled && row.order_id) {
-    await handleOrderCancelled(admin, row.order_id, 'every shipment was cancelled')
-  }
   if (row.result === 'stale') return { result: 'stale', orderId: row.order_id }
+  if (row.all_cancelled && row.order_id) await flagCancelledShipments(admin, row.order_id)
   return { result: 'recorded', orderId: row.order_id as string, fulfillmentStatus: row.fulfillment_status }
 }

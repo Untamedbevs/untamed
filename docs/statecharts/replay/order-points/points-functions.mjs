@@ -51,13 +51,6 @@ function attachShipments(db, order) {
   refreshFulfillment(db, order.id)
 }
 
-// Every retailer sale of the order was cancelled: an order not yet credited never is (00043).
-function holdIfCancelled(order) {
-  if (order.fulfillment_status !== 'cancelled' || order.points_claimed) return false
-  order.points_hold_reason = order.points_hold_reason ?? 'cancelled'
-  return true
-}
-
 function creditOnlineOrder(db, { p_order, p_member_id }) {
   const orders = db.rows('loyalty_orders')
   const hold = typeof p_order.points_hold_reason === 'string' && p_order.points_hold_reason.trim() ? p_order.points_hold_reason.trim() : null
@@ -73,8 +66,7 @@ function creditOnlineOrder(db, { p_order, p_member_id }) {
     orders.push(order)
     db.step('order saved')
     attachShipments(db, order)
-    const cancelledHold = holdIfCancelled(order)
-    if (hold != null || cancelledHold) return one({ result: 'held', order_id: order.id, points: 0 })
+    if (hold != null) return one({ result: 'held', order_id: order.id, points: 0 })
     if (p_member_id != null && order.points_awarded > 0) {
       return one({ result: 'credited', order_id: order.id, points: awardOrder(db, order.id, p_member_id) })
     }
@@ -85,7 +77,6 @@ function creditOnlineOrder(db, { p_order, p_member_id }) {
   if (!existing.retailer_sale_ids || existing.retailer_sale_ids.length === 0) existing.retailer_sale_ids = p_order.retailer_sale_ids ?? []
   if (!existing.points_claimed) existing.points_hold_reason = existing.points_hold_reason ?? hold
   attachShipments(db, existing)
-  holdIfCancelled(existing)
   if (p_member_id != null) {
     const awarded = awardOrder(db, existing.id, p_member_id)
     if (awarded > 0) return one({ result: 'credited', order_id: existing.id, points: awarded })
