@@ -157,3 +157,20 @@ if (PGlite) {
     assert.equal((await dirty.query(`SELECT count(*)::int AS c FROM pg_proc WHERE proname = 'referral_increment_counter'`)).rows[0].c, 1)
   })
 }
+
+// Migration 00053: a session's page views are counted in one statement.
+if (PGlite) {
+  const tracking = await openDatabase(PGlite)
+  test('a session\'s page views are counted atomically, and only the service role may call it', async () => {
+    const visitor = (await tracking.query(`INSERT INTO visitors (fingerprint) VALUES ('fp-1') RETURNING id`)).rows[0].id
+    await tracking.query(`INSERT INTO sessions (visitor_id, client_session_id) VALUES ($1, 'sess-1')`, [visitor])
+    const bump = async () => (await tracking.query(`SELECT increment_session_pageviews('sess-1') AS n`)).rows[0].n
+    const start = (await tracking.query(`SELECT pageview_count AS n FROM sessions WHERE client_session_id = 'sess-1'`)).rows[0].n
+    assert.deepEqual([await bump(), await bump(), await bump()], [start + 1, start + 2, start + 3])
+    assert.equal((await tracking.query(`SELECT increment_session_pageviews('no-such-session') AS n`)).rows[0].n, null)
+    const allowed = async (role) => (await tracking.query(`SELECT has_function_privilege($1, 'increment_session_pageviews(text)', 'EXECUTE') AS ok`, [role])).rows[0].ok
+    assert.deepEqual([await allowed('service_role'), await allowed('anon'), await allowed('authenticated')], [true, false, false])
+    await applyMigration(tracking, '00053_session_pageview_counter.sql')
+    assert.equal(await bump(), start + 4)
+  })
+}

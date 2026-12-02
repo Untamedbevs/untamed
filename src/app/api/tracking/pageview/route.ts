@@ -30,40 +30,33 @@ export async function POST(request: NextRequest) {
       event_data: { pageTitle: clip(body.pageTitle, LIMITS.title), pageUrl: clip(body.pageUrl, LIMITS.url) },
     })
 
-    await supabase.rpc('increment_visitor_pageviews', { visitor_fingerprint: visitorId }).then(
-      () => undefined,
-      async () => {
-        const { data: visitor } = await supabase
-          .from('visitors')
-          .select('id, total_pageviews')
-          .eq('fingerprint', visitorId)
-          .maybeSingle()
-        if (visitor) {
-          await supabase
-            .from('visitors')
-            .update({
-              total_pageviews: (visitor.total_pageviews || 0) + 1,
-              last_seen_at: new Date().toISOString(),
-            })
-            .eq('id', visitor.id)
-        }
-      }
-    )
+    // Both counters are single statements in the database, so two page views
+    // arriving together each count. (Supabase reports a failed call in the
+    // result rather than by throwing; the old `.then(ok, failed)` fallback
+    // therefore never ran, and was a read-then-write that lost counts anyway.)
+    const visitorCount = await supabase.rpc('increment_visitor_pageviews', { visitor_fingerprint: visitorId })
+    if (visitorCount.error) console.error('[tracking/pageview] visitor count not updated:', visitorCount.error.message)
 
     if (sessionId) {
-      const { data: session } = await supabase
-        .from('sessions')
-        .select('id, pageview_count')
-        .eq('client_session_id', sessionId)
-        .maybeSingle()
-      if (session) {
-        await supabase
+      const sessionCount = await supabase.rpc('increment_session_pageviews', { p_client_session_id: sessionId })
+      // Before migration 00053 the function is missing: count the old way.
+      if (sessionCount.error && (sessionCount.error.code === 'PGRST202' || sessionCount.error.code === '42883')) {
+        const { data: session } = await supabase
           .from('sessions')
-          .update({
-            pageview_count: (session.pageview_count || 0) + 1,
-            last_activity_at: new Date().toISOString(),
-          })
-          .eq('id', session.id)
+          .select('id, pageview_count')
+          .eq('client_session_id', sessionId)
+          .maybeSingle()
+        if (session) {
+          await supabase
+            .from('sessions')
+            .update({
+              pageview_count: (session.pageview_count || 0) + 1,
+              last_activity_at: new Date().toISOString(),
+            })
+            .eq('id', session.id)
+        }
+      } else if (sessionCount.error) {
+        console.error('[tracking/pageview] session count not updated:', sessionCount.error.message)
       }
     }
 
