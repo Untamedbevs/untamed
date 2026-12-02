@@ -13,7 +13,7 @@ import { settings } from '@/lib/settings'
 import { purchasePointsAllowed } from '@/lib/rewards/state-rules'
 import { normalizeStateCode } from '@/lib/rewards/states'
 
-export type PurchaseHoldReason = 'state_not_eligible' | 'state_unknown' | 'trade_account' | 'cancelled'
+export type PurchaseHoldReason = 'state_not_eligible' | 'state_unknown' | 'trade_account' | 'cancelled' | 'payment_unconfirmed'
 
 export { HOLD_REASON_LABELS, holdReasonLabel } from '@/lib/loyalty/hold-reasons'
 

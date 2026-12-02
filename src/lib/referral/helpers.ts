@@ -4,7 +4,7 @@ import { POINTS } from '@/lib/loyalty/constants'
 import { applyPoints } from '@/lib/rewards/ledger'
 import { CAPS } from '@/lib/rewards/program'
 import { attributionBelongsToOrder } from '@/lib/tracking/attribution-window'
-import { orderIsCancelled } from '@/lib/loyalty/order-status'
+import { isPaidStatus, orderIsCancelled } from '@/lib/loyalty/order-status'
 
 export type ReferralCounter = 'total_clicks' | 'consumer_signups' | 'distributor_leads' | 'paid_conversions'
 
@@ -587,9 +587,10 @@ export async function creditPaidConversion(
       .eq('accelpay_sale_id', accelPaySaleId)
       .maybeSingle()
     if (!order) return // Order row not created yet; the other path will retry.
-    // A cancelled or refunded order earns nobody anything (the same rule as
-    // its own points: lib/loyalty/orders.ts). Left unclaimed, not settled.
-    if (orderIsCancelled(order)) return
+    // A cancelled or refunded order, or one whose payment AccelPay has not
+    // confirmed, earns nobody anything (the same rules as its own points:
+    // lib/loyalty/orders.ts). Left unclaimed, so a later run decides it.
+    if (orderIsCancelled(order) || !isPaidStatus(order.status) || order.points_hold_reason === 'payment_unconfirmed') return
 
     const { data: attribution } = await supabase
       .from('loyalty_order_attributions')

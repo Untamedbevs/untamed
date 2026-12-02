@@ -22,7 +22,7 @@ function setup(tables = {}) {
       referral_participants: [{ id: 'p1', email: 'pat@example.com', referral_code: 'patfan', display_name: 'Pat', loyalty_member_id: 'm1', is_active: true, consumer_signups: 0, paid_conversions: 0 }],
       referral_code_history: [], referral_events: [], referral_invites: [], loyalty_transactions: [],
       loyalty_members: [{ id: 'm1', email: 'pat@example.com', points_balance: 0 }],
-      loyalty_orders: [{ id: 'o1', accelpay_sale_id: SALE, email: 'Friend@Example.com', created_at: NOW, raw_payload: null }],
+      loyalty_orders: [{ id: 'o1', accelpay_sale_id: SALE, email: 'Friend@Example.com', created_at: NOW, raw_payload: null, status: 'processing' }],
       loyalty_order_attributions: [{ id: 'a1', accelpay_sale_id: SALE, ref_code: 'patfan', conversion_credited: false, created_at: NOW }],
       ...tables,
     },
@@ -96,8 +96,8 @@ test('a friend\'s first order is settled in one call that also claims the sale',
 test('a returning customer is counted but is not a first purchase', async () => {
   let db = setup({
     loyalty_orders: [
-      { id: 'o0', accelpay_sale_id: 1, email: 'friend+old@example.com', created_at: '2026-06-01T00:00:00Z', raw_payload: null },
-      { id: 'o1', accelpay_sale_id: SALE, email: 'friend@example.com', created_at: NOW, raw_payload: null },
+      { id: 'o0', accelpay_sale_id: 1, email: 'friend+old@example.com', created_at: '2026-06-01T00:00:00Z', raw_payload: null, status: 'processing' },
+      { id: 'o1', accelpay_sale_id: SALE, email: 'friend@example.com', created_at: NOW, raw_payload: null, status: 'processing' },
     ],
   })
   await creditPaidConversion(db, SALE)
@@ -109,7 +109,7 @@ test('a returning customer is counted but is not a first purchase', async () => 
 })
 
 test('buying through your own link is passed on as a self-referral', async () => {
-  const db = setup({ loyalty_orders: [{ id: 'o1', accelpay_sale_id: SALE, email: 'pat+shop@example.com', created_at: NOW, raw_payload: null }] })
+  const db = setup({ loyalty_orders: [{ id: 'o1', accelpay_sale_id: SALE, email: 'pat+shop@example.com', created_at: NOW, raw_payload: null, status: 'processing' }] })
   await creditPaidConversion(db, SALE)
   assert.deepEqual([db.calls[0][1].p_self_referral, db.calls[0][1].p_first_purchase], [true, false])
 })
@@ -174,6 +174,18 @@ test('R18: when a first-purchase lookup fails, nothing is settled and the next r
     assert.equal(db.calls.length, 1)
     assert.equal(db.calls[0][1].p_first_purchase, true, `${table}: the retry pays the first-purchase bonus`)
   }
+})
+
+test('final check 3: a referral bonus needs the order\'s payment confirmed by AccelPay', async () => {
+  for (const extra of [{ status: null }, { status: 'pending' }, { status: 'processing', points_hold_reason: 'payment_unconfirmed' }]) {
+    const db = setup({ loyalty_orders: [{ id: 'o1', accelpay_sale_id: SALE, email: 'friend@example.com', created_at: NOW, raw_payload: null, ...extra }] })
+    await creditPaidConversion(db, SALE)
+    assert.deepEqual(db.calls, [], JSON.stringify(extra))
+    assert.equal(db.tables.loyalty_order_attributions[0].conversion_credited, false, 'left for a later run')
+  }
+  const paid = setup({ loyalty_orders: [{ id: 'o1', accelpay_sale_id: SALE, email: 'friend@example.com', created_at: NOW, raw_payload: null, status: 'complete' }] })
+  await creditPaidConversion(paid, SALE)
+  assert.equal(paid.calls.length, 1)
 })
 
 // ---------------------------------------------------------------------------

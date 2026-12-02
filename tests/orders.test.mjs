@@ -420,3 +420,32 @@ test('R3: an order credited at the same moment it is cancelled is not missed: st
   assert.equal(db.tables.loyalty_orders[0].points_hold_reason, null)
   assert.equal(db.log.filter((q) => q.fn === 'ops_record_alert').length, 1, 'credited and cancelled: staff are told')
 })
+
+// ---------------------------------------------------------------------------
+// Final check, item 3: points need AccelPay's confirmed paid status.
+// ---------------------------------------------------------------------------
+
+test('final check 3: a sale earns only with a status that confirms payment; otherwise it is held for staff', async () => {
+  for (const status of [undefined, 'pending', 'awaiting_payment']) {
+    const db = freshDb()
+    const sale = liveSale(1001)
+    if (status === undefined) delete sale.status
+    else sale.status = status
+    const response = await inProduction({}, () => ordersWebhook.POST(hook('untamed-orders', sale)))
+    assert.equal((await response.json()).result, 'held', String(status))
+    assert.equal(db.tables.loyalty_orders[0].points_hold_reason, 'payment_unconfirmed')
+    assert.deepEqual(db.tables.loyalty_transactions, [], 'no points')
+    assert.ok(db.log.some((q) => q.fn === 'ops_record_alert'), 'staff are told')
+    // Staff check it in AccelPay and release it: then it is credited.
+    const released = await releaseOrderHold(db, db.tables.loyalty_orders[0].id, 'staff-1')
+    assert.equal(released.ok, true)
+    assert.equal(db.tables.loyalty_members[0].points_balance, 4800)
+  }
+  // Every status live orders carry is a paid one: nothing changes for them.
+  for (const status of ['processing', 'processed', 'fulfilled', 'complete']) {
+    const db = freshDb()
+    const response = await inProduction({}, () => ordersWebhook.POST(hook('untamed-orders', liveSale(1001, { status }))))
+    assert.equal((await response.json()).result, 'credited', status)
+    assert.equal(db.tables.loyalty_members[0].points_balance, 4800)
+  }
+})

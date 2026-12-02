@@ -40,6 +40,18 @@ export function orderIsCancelled(order: { status?: unknown; cancelled_at?: unkno
   )
 }
 
+/**
+ * Statuses that show AccelPay took the payment. Every order on the live site
+ * carries one of the first five (checked 2026-12-01). Which statuses AccelPay
+ * really treats as paid is to be confirmed with AccelPay; until then a sale
+ * with any other status (or none) is held for staff, never credited.
+ */
+const PAID_STATUSES = new Set(['processing', 'processed', 'fulfilled', 'complete', 'completed', 'fulfilling', 'paid'])
+
+export function isPaidStatus(status: string | null | undefined): boolean {
+  return !!status && PAID_STATUSES.has(status.trim().toLowerCase())
+}
+
 const SALE_STATUS_ORDER: Record<string, number> = {
   processing: 1,
   processed: 1,

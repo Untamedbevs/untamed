@@ -8,6 +8,7 @@ export const HOLD_REASON_LABELS: Record<string, string> = {
   state_unknown: 'ship-to state unknown',
   trade_account: 'trade account (cannot earn)',
   cancelled: 'order cancelled or refunded',
+  payment_unconfirmed: 'AccelPay status does not confirm payment',
 }
 
 export function holdReasonLabel(reason: string | null | undefined): string {

@@ -27,7 +27,7 @@ import { attributionBelongsToOrder, isUuid } from '@/lib/tracking/attribution-wi
 import { recordCheckoutConsent } from '@/lib/messaging/checkout-consent'
 import type { AccelPayJson } from '@/lib/shop/accelpay-json'
 import { purchaseHoldReason, type PurchaseHoldReason } from '@/lib/loyalty/purchase-eligibility'
-import { isCancelledStatus, syncSaleStatus } from '@/lib/loyalty/order-status'
+import { isCancelledStatus, isPaidStatus, syncSaleStatus } from '@/lib/loyalty/order-status'
 import { normalizeStateCode } from '@/lib/rewards/states'
 import { raiseOpsAlert } from '@/lib/ops/alerts'
 
@@ -382,11 +382,13 @@ interface CreditRow {
 
 /**
  * Why this sale's points must be held rather than credited, or null. A sale
- * that is already cancelled or refunded never earns. The eligibility holds
- * apply only when a setting asks for them (lib/settings.ts).
+ * that is already cancelled or refunded never earns, and one whose status
+ * does not confirm payment waits for staff (isPaidStatus). The eligibility
+ * holds apply only when a setting asks for them (lib/settings.ts).
  */
 function holdReasonForSale(sale: ParsedSale, member: OrderMember | null): PurchaseHoldReason | null {
   if (isCancelledStatus(sale.status)) return 'cancelled'
+  if (!isPaidStatus(sale.status)) return 'payment_unconfirmed'
   return purchaseHoldReason({ purchaseState: sale.shipState, isTradeAccount: member?.isTradeAccount })
 }
 
@@ -483,6 +485,18 @@ export async function creditOnlineOrder(
       message: `Order #${sale.saleId} was credited although its points should have been held (${holdReason}). Migration 00043 has not been applied to this database.`,
       details: { saleId: sale.saleId, holdReason },
       dedupeKey: 'orders:hold-ignored:migration-00043',
+    })
+  }
+
+  // Not credited because payment is not confirmed: a person decides.
+  if (row.result === 'held' && holdReason === 'payment_unconfirmed') {
+    await raiseOpsAlert({
+      kind: 'order',
+      severity: 'warning',
+      scope: 'orders',
+      message: `Order #${sale.saleId} arrived with AccelPay status "${sale.status ?? 'none'}", which does not confirm payment, so its points are held. Check it in AccelPay; if it was paid, release the hold in Admin > Orders.`,
+      details: { saleId: sale.saleId, status: sale.status ?? null },
+      dedupeKey: `order_payment_unconfirmed:${row.order_id}`,
     })
   }
 
