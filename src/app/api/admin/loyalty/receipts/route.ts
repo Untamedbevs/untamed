@@ -2,9 +2,9 @@ import { holdReasonLabel, purchaseHoldReason } from '@/lib/loyalty/purchase-elig
 import { reportError } from '@/lib/ops/alerts'
 import { NextRequest, NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/admin'
-import { POINTS } from '@/lib/loyalty/constants'
 import { resolveMemberDataStaff } from '@/lib/auth/resolve-staff'
 import { staffReceiptImagePath, withPrivateImages } from '@/lib/receipts/images'
+import { CONFIRM_ABOVE_PACKS, MAX_POINTS_PER_RECEIPT, suggestedReceiptPoints } from '@/lib/receipts/limits'
 
 export async function GET(request: NextRequest) {
   const staff = await resolveMemberDataStaff()
@@ -82,6 +82,12 @@ export async function PUT(request: NextRequest) {
         { status: 400 }
       )
     }
+    if (typeof customPoints === 'number' && customPoints > MAX_POINTS_PER_RECEIPT) {
+      return NextResponse.json(
+        { error: `One receipt can be approved for at most ${MAX_POINTS_PER_RECEIPT.toLocaleString('en-US')} points.` },
+        { status: 400 }
+      )
+    }
 
     const { data: receipt } = await supabase
       .from('loyalty_receipts')
@@ -107,8 +113,22 @@ export async function PUT(request: NextRequest) {
       (sum, item) => sum + (Number(item.quantity) || 0),
       0
     )
-    const defaultPoints =
-      totalUnits > 0 ? totalUnits * POINTS.PER_RECEIPT : POINTS.PER_RECEIPT
+    const defaultPoints = suggestedReceiptPoints(claimedItems)
+
+    // The default is whatever the member typed, times the rate. For a large
+    // claim that is not approved on its own: the reviewer states the points,
+    // having counted the packs on the photo.
+    if (action === 'approve' && typeof customPoints !== 'number' && totalUnits > CONFIRM_ABOVE_PACKS) {
+      return NextResponse.json(
+        {
+          error: `This receipt claims ${totalUnits} 4-packs (${defaultPoints.toLocaleString('en-US')} points). Check the photo and enter the points to award.`,
+          needsPoints: true,
+          claimedPacks: totalUnits,
+          suggestedPoints: defaultPoints,
+        },
+        { status: 409 }
+      )
+    }
 
     const pointsToAward =
       action === 'approve'

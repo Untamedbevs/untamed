@@ -23,6 +23,8 @@ import {
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { drinks } from '@/lib/drinks'
+import { MAX_POINTS_PER_RECEIPT, suggestedReceiptPoints } from '@/lib/receipts/limits'
+import { POINTS } from '@/lib/loyalty/constants'
 
 type Tab = 'members' | 'receipts' | 'redemptions' | 'analytics'
 
@@ -110,6 +112,7 @@ export default function AdminLoyaltyPage() {
   const [loading, setLoading] = useState(true)
   const [search, setSearch] = useState('')
   const [reviewingId, setReviewingId] = useState<string | null>(null)
+  const [reviewError, setReviewError] = useState<{ id: string; message: string } | null>(null)
   const [actingRedemptionId, setActingRedemptionId] = useState<string | null>(null)
   const [customPointsByReceiptId, setCustomPointsByReceiptId] = useState<
     Record<string, number>
@@ -168,20 +171,34 @@ export default function AdminLoyaltyPage() {
 
   async function reviewReceipt(receiptId: string, action: 'approve' | 'reject') {
     setReviewingId(receiptId)
-    const customPoints =
-      action === 'approve' ? customPointsByReceiptId[receiptId] : undefined
-    await fetch('/api/admin/loyalty/receipts', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        receiptId,
-        action,
-        customPoints:
-          typeof customPoints === 'number' && customPoints >= 0
-            ? customPoints
-            : undefined,
-      }),
-    })
+    setReviewError(null)
+    // What is awarded is the number on screen, always sent, so the reviewer
+    // approves exactly what they saw.
+    const receipt = receipts.find((r) => r.id === receiptId)
+    const shown = customPointsByReceiptId[receiptId] ?? (receipt ? suggestedPoints(receipt) : undefined)
+    const customPoints = action === 'approve' ? shown : undefined
+    try {
+      const res = await fetch('/api/admin/loyalty/receipts', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          receiptId,
+          action,
+          customPoints:
+            typeof customPoints === 'number' && customPoints >= 0
+              ? customPoints
+              : undefined,
+        }),
+      })
+      if (!res.ok) {
+        // A refusal used to look exactly like a success: the list reloaded
+        // and the receipt was simply still there.
+        const data = await res.json().catch(() => ({}))
+        setReviewError({ id: receiptId, message: data.error || 'The review was not saved. Try again.' })
+      }
+    } catch {
+      setReviewError({ id: receiptId, message: 'The review was not saved: the server could not be reached.' })
+    }
     await Promise.all([loadReceipts(), loadMembers(), loadAnalytics()])
     setReviewingId(null)
   }
@@ -228,12 +245,11 @@ export default function AdminLoyaltyPage() {
     return drinks.find((d) => d.slug === slug)?.name || slug
   }
 
+  // The published rate for each 4-pack the member listed. (This used to be
+  // 25 a pack, left over from the old points scale, so approving from this
+  // page would have paid about a hundredth of what the Program Rules say.)
   function suggestedPoints(r: ReceiptWithMember): number {
-    const totalUnits = (r.claimed_items || []).reduce(
-      (sum, item) => sum + (Number(item.quantity) || 0),
-      0
-    )
-    return totalUnits > 0 ? totalUnits * 25 : 25
+    return suggestedReceiptPoints(r.claimed_items)
   }
 
   const DEVICE_ICONS: Record<string, typeof Monitor> = {
@@ -468,12 +484,12 @@ export default function AdminLoyaltyPage() {
                                   ...prev,
                                   [r.id]: Math.max(
                                     0,
-                                    (prev[r.id] ?? suggestedPoints(r)) - 25
+                                    (prev[r.id] ?? suggestedPoints(r)) - POINTS.PER_RECEIPT
                                   ),
                                 }))
                               }
                               disabled={reviewingId === r.id}
-                              aria-label="Decrease points"
+                              aria-label="One 4-pack fewer"
                               className="w-5 h-5 rounded text-[#A0A0A0] hover:text-white hover:bg-[#1A1A1A] flex items-center justify-center disabled:opacity-50"
                             >
                               <Minus className="w-3 h-3" />
@@ -482,7 +498,7 @@ export default function AdminLoyaltyPage() {
                               type="number"
                               inputMode="numeric"
                               min={0}
-                              max={100000}
+                              max={MAX_POINTS_PER_RECEIPT}
                               value={
                                 customPointsByReceiptId[r.id] ??
                                 suggestedPoints(r)
@@ -498,19 +514,21 @@ export default function AdminLoyaltyPage() {
                               }
                               disabled={reviewingId === r.id}
                               aria-label="Points to award"
-                              className="w-14 bg-transparent text-center text-white text-sm font-semibold focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                              className="w-20 bg-transparent text-center text-white text-sm font-semibold focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                             />
                             <button
                               type="button"
                               onClick={() =>
                                 setCustomPointsByReceiptId((prev) => ({
                                   ...prev,
-                                  [r.id]:
-                                    (prev[r.id] ?? suggestedPoints(r)) + 25,
+                                  [r.id]: Math.min(
+                                    MAX_POINTS_PER_RECEIPT,
+                                    (prev[r.id] ?? suggestedPoints(r)) + POINTS.PER_RECEIPT
+                                  ),
                                 }))
                               }
                               disabled={reviewingId === r.id}
-                              aria-label="Increase points"
+                              aria-label="One 4-pack more"
                               className="w-5 h-5 rounded text-[#A0A0A0] hover:text-white hover:bg-[#1A1A1A] flex items-center justify-center disabled:opacity-50"
                             >
                               <Plus className="w-3 h-3" />
@@ -547,12 +565,17 @@ export default function AdminLoyaltyPage() {
                           )}
                         >
                           {r.status === 'approved'
-                            ? `+${r.points_awarded} pts`
+                            ? `+${r.points_awarded.toLocaleString()} pts`
                             : 'Rejected'}
                         </span>
                       )}
                     </div>
                   </div>
+                  {reviewError?.id === r.id && (
+                    <p role="alert" className="mt-3 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300">
+                      {reviewError.message}
+                    </p>
+                  )}
                 </div>
               ))}
             </div>

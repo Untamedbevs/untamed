@@ -3,7 +3,12 @@ import { memberReceiptImagePath, withPrivateImages } from '@/lib/receipts/images
 import { NextRequest, NextResponse } from 'next/server'
 import { resolveMember } from '@/lib/auth/resolve-member'
 import { createAdminClient } from '@/lib/supabase/admin'
-import { s3PublicUrl } from '@/lib/storage/s3'
+import { getS3Client, s3PublicUrl } from '@/lib/storage/s3'
+import { HeadObjectCommand } from '@aws-sdk/client-s3'
+import { isReceiptKey } from '@/lib/receipts/images'
+import { MAX_ASSETS_PER_RECEIPT, MAX_PACKS_PER_RECEIPT, MAX_QUANTITY_PER_ITEM } from '@/lib/receipts/limits'
+import { CAPS } from '@/lib/rewards/program'
+import { takeRateLimit } from '@/lib/security/rate-limit'
 
 export const dynamic = 'force-dynamic'
 
@@ -14,8 +19,33 @@ const ALLOWED_DRINK_SLUGS = new Set([
   'lioness',
 ])
 
-const MAX_ASSETS_PER_RECEIPT = 10
-const MAX_QUANTITY_PER_ITEM = 100
+/** More line items than there are drinks is never a real receipt. */
+const MAX_ITEM_LINES = 20
+const DAY_SECONDS = 24 * 60 * 60
+
+/**
+ * Whether every photo named really is in storage. A missing one means the
+ * upload did not finish (or the key was made up), so the receipt would reach
+ * staff with nothing to look at. If storage cannot be asked at all, the
+ * receipt is let through: staff review is the real check, and a storage
+ * hiccup should not turn a customer away.
+ */
+async function missingUploads(keys: string[]): Promise<string[]> {
+  const bucket = process.env.AWS_S3_BUCKET
+  if (!bucket) return []
+  const missing: string[] = []
+  for (const key of keys) {
+    try {
+      await getS3Client().send(new HeadObjectCommand({ Bucket: bucket, Key: key }))
+    } catch (err) {
+      const status = (err as { $metadata?: { httpStatusCode?: number } })?.$metadata?.httpStatusCode
+      const name = (err as { name?: string })?.name
+      if (status === 404 || name === 'NotFound' || name === 'NoSuchKey') missing.push(key)
+      else console.warn('[portal/receipts POST] could not check an upload:', err instanceof Error ? err.message : err)
+    }
+  }
+  return missing
+}
 
 /**
  * True for a key under this member's own user-uploads/<uid>/ prefix whose
@@ -144,7 +174,7 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    const body = (await request.json()) as CreateBody
+    const body = ((await request.json().catch(() => null)) || {}) as CreateBody
 
     if (!Array.isArray(body.assets) || body.assets.length === 0) {
       return NextResponse.json(
@@ -165,8 +195,11 @@ export async function POST(request: NextRequest) {
     }
 
     // Normalize line items: drop blanks/zeros, dedupe by slug, validate.
+    if (Array.isArray(body.items) && body.items.length > MAX_ITEM_LINES) {
+      return NextResponse.json({ error: 'Too many line items.' }, { status: 400 })
+    }
     const itemsMap = new Map<string, number>()
-    for (const raw of body.items || []) {
+    for (const raw of Array.isArray(body.items) ? body.items : []) {
       if (!raw || typeof raw.drinkSlug !== 'string') continue
       const slug = raw.drinkSlug.trim()
       if (!ALLOWED_DRINK_SLUGS.has(slug)) {
@@ -183,6 +216,21 @@ export async function POST(request: NextRequest) {
         )
       }
       itemsMap.set(slug, (itemsMap.get(slug) || 0) + qty)
+    }
+    // The bounds are checked on the totals, after lines for the same drink
+    // are added together (repeating a line used to get around them).
+    let totalPacks = 0
+    for (const [slug, qty] of itemsMap) {
+      if (qty > MAX_QUANTITY_PER_ITEM) {
+        return NextResponse.json({ error: `Quantity for ${slug} exceeds max (${MAX_QUANTITY_PER_ITEM}).` }, { status: 400 })
+      }
+      totalPacks += qty
+    }
+    if (totalPacks > MAX_PACKS_PER_RECEIPT) {
+      return NextResponse.json(
+        { error: `One receipt can cover at most ${MAX_PACKS_PER_RECEIPT} 4-packs. For a larger purchase, contact us.` },
+        { status: 400 }
+      )
     }
     const claimedItems = Array.from(itemsMap.entries()).map(
       ([drinkSlug, quantity]) => ({ drinkSlug, quantity })
@@ -202,6 +250,34 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(
         { error: 'One or more files do not belong to your account.' },
         { status: 403 }
+      )
+    }
+    // Receipt photos live in the member's receipts folder, the only place the
+    // private photo routes will read from. A file from elsewhere (a post, say)
+    // could not be shown to the staff reviewing it.
+    const keys = body.assets.map((a) => a.s3Key)
+    if (!keys.every((key) => isReceiptKey(key)) || new Set(keys).size !== keys.length) {
+      return NextResponse.json({ error: 'Upload the receipt photos again and resubmit.' }, { status: 400 })
+    }
+    const missing = await missingUploads(keys)
+    if (missing.length > 0) {
+      return NextResponse.json(
+        { error: 'One of the photos did not finish uploading. Add it again and resubmit.' },
+        { status: 400 }
+      )
+    }
+
+    // Program Rules: up to CAPS.RECEIPTS_PER_DAY receipts a day per member.
+    // Counted only once the receipt is otherwise acceptable, so a mistake in
+    // the form does not use up one of the day's uploads.
+    const underDailyLimit = await takeRateLimit(
+      { bucket: 'receipts:member', limit: CAPS.RECEIPTS_PER_DAY, windowSeconds: DAY_SECONDS },
+      member.loyaltyMember.id
+    )
+    if (!underDailyLimit) {
+      return NextResponse.json(
+        { error: `You can upload up to ${CAPS.RECEIPTS_PER_DAY} receipts a day. Please send the rest tomorrow.` },
+        { status: 429 }
       )
     }
 
