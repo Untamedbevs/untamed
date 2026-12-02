@@ -13,8 +13,18 @@
  *   GOOGLE_SMTP_HOST          defaults to smtp-relay.gmail.com
  *   GOOGLE_SMTP_PORT          defaults to 587 (STARTTLS)
  *   SMTP_FROM_EMAIL           default From address
+ *
+ * Local capture (never on a deployment):
+ *   EMAIL_CAPTURE_DIR         a folder. When set, nothing is sent: every
+ *                             email is written there as a JSON file instead,
+ *                             so the site can be run locally (sign-in links,
+ *                             confirmations, notifications) without emailing
+ *                             anyone. Ignored on Vercel.
  */
 
+import { mkdir, writeFile } from 'fs/promises'
+import path from 'path'
+import { randomUUID } from 'crypto'
 import nodemailer, { type Transporter } from 'nodemailer'
 import type SMTPTransport from 'nodemailer/lib/smtp-transport'
 import addressparser from 'nodemailer/lib/addressparser'
@@ -200,6 +210,28 @@ function sesTags(stream: EmailStream, tags: Record<string, string> = {}) {
     .filter((t) => /^[A-Za-z0-9_-]{1,256}$/.test(t.Name) && t.Value)
 }
 
+/**
+ * The folder emails are written to instead of being sent, or null. Vercel sets
+ * VERCEL=1 on every deployment, so a stray EMAIL_CAPTURE_DIR there can never
+ * swallow real mail.
+ */
+export function emailCaptureDir(): string | null {
+  const dir = process.env.EMAIL_CAPTURE_DIR?.trim()
+  if (!dir || process.env.VERCEL) return null
+  return dir
+}
+
+async function capture(dir: string, mail: Record<string, unknown>, stream: EmailStream): Promise<SendResult> {
+  const id = `captured-${Date.now()}-${randomUUID().slice(0, 8)}`
+  await mkdir(dir, { recursive: true })
+  await writeFile(
+    path.join(dir, `${id}.json`),
+    JSON.stringify({ id, capturedAt: new Date().toISOString(), stream, ...mail, attachments: undefined }, null, 2)
+  )
+  console.log(`[email] captured to ${dir} instead of sending: "${String(mail.subject)}" -> ${String(mail.to)}`)
+  return { messageId: id, transport: 'smtp' }
+}
+
 async function send(
   params: SendEmailParams,
   attachments: NodemailerAttachment[] = []
@@ -233,6 +265,9 @@ async function send(
     ...(attachments.length > 0 ? { attachments } : {}),
     ...(headers && Object.keys(headers).length > 0 ? { headers } : {}),
   }
+
+  const captureDir = emailCaptureDir()
+  if (captureDir) return capture(captureDir, mail, stream)
 
   if (transport === 'ses') {
     const configurationSet = getSesConfigurationSet(stream)
