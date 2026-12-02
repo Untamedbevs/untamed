@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import { resetWorld, withEnv, world, jsonRequest } from './world.mjs'
 
 const stepsRoute = await import('@/app/api/admin/crm/email/flows/[slug]/steps/route')
+const flowRoute = await import('@/app/api/admin/crm/email/flows/[slug]/route')
 const ses = await import('@/app/api/webhooks/ses/route')
 
 const quiet = async (fn) => {
@@ -57,6 +58,40 @@ test('a live flow can only be edited by someone who may send marketing', async (
   const limited = flowSetup('contractor_limited', 'draft')
   assert.equal((await saveSteps([GOOD])).status, 403)
   assert.equal(limited.saved.length, 0)
+})
+
+test('R12: a flow activated while a contractor was saving is not rewritten (the database refuses), and says so', async () => {
+  const db = flowSetup('contractor_full', 'draft')
+  db.functions.email_flow_replace_steps = (fake, args) => {
+    db.saved.push(args)
+    throw Object.assign(new Error('email flow welcome is live'), { code: '55000' })
+  }
+  const response = await saveSteps([GOOD])
+  assert.equal(response.status, 409)
+  assert.match((await response.json()).error, /This flow is live/)
+  assert.equal(db.saved[0].p_allow_live, false, 'a contractor may not change a live flow, and the database checks that under its lock')
+
+  const admin = flowSetup('admin', 'active')
+  assert.equal((await saveSteps([GOOD])).status, 200)
+  assert.equal(admin.saved[0].p_allow_live, true)
+})
+
+test('R12: activation is refused if the steps changed after they were checked', async () => {
+  const db = flowSetup('admin', 'draft')
+  db.tables.email_flows[0].updated_at = '2026-12-01T10:00:00.000000+00:00'
+  db.tables.email_flow_steps[0] = { ...db.tables.email_flow_steps[0], ...GOOD, is_active: true }
+  // A contractor's save lands after the activation read the steps, before it writes.
+  db.hooks.before.push(({ table, op }) => {
+    if (table === 'email_flows' && op === 'update') db.tables.email_flows[0].updated_at = '2026-12-01T10:00:05.000000+00:00'
+  })
+  const activate = () => flowRoute.PATCH(jsonRequest('https://site.test/api/admin/crm/email/flows/welcome', { method: 'PATCH', body: { status: 'active' } }), { params: Promise.resolve({ slug: 'welcome' }) })
+  const response = await quiet(activate)
+  assert.equal(response.status, 409)
+  assert.equal(db.tables.email_flows[0].status, 'draft')
+
+  db.hooks.before.length = 0
+  assert.equal((await quiet(activate)).status, 200)
+  assert.equal(db.tables.email_flows[0].status, 'active')
 })
 
 test('an admin editing a live flow must pass the same content checks as activation', async () => {

@@ -16,12 +16,23 @@
 -- row (and so their link to emails already sent); steps without a known id
 -- are inserted; steps not in the list are deleted.
 --
+-- A live (active) flow sends to real people with nobody pressing send, so its
+-- steps are replaced only when the caller says it may change a live flow
+-- (p_allow_live; the app passes it for admins only). That is checked here,
+-- under the flow's lock, because a flow can be activated between the app
+-- reading it as a draft and this call. Each save also marks the flow changed
+-- (email_flows.updated_at), so an activation that checked the old steps is
+-- refused instead of switching on steps nobody checked.
+--
 -- Service role only. Adds one function; changes no data. Safe to re-run.
 -- ============================================================================
 
 BEGIN;
 
-CREATE OR REPLACE FUNCTION email_flow_replace_steps(p_flow_slug TEXT, p_steps JSONB)
+-- An earlier draft of this migration had no p_allow_live.
+DROP FUNCTION IF EXISTS email_flow_replace_steps(TEXT, JSONB);
+
+CREATE OR REPLACE FUNCTION email_flow_replace_steps(p_flow_slug TEXT, p_steps JSONB, p_allow_live BOOLEAN DEFAULT false)
 RETURNS SETOF email_flow_steps
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -32,16 +43,23 @@ DECLARE
   v_position INTEGER := 0;
   v_id UUID;
   v_keep UUID[];
+  v_status TEXT;
 BEGIN
   IF p_steps IS NULL OR jsonb_typeof(p_steps) <> 'array' THEN
     RAISE EXCEPTION 'steps must be a JSON array' USING ERRCODE = 'invalid_parameter_value';
   END IF;
 
   -- One editor at a time per flow.
-  PERFORM 1 FROM email_flows WHERE slug = p_flow_slug FOR UPDATE;
+  SELECT f.status INTO v_status FROM email_flows f WHERE f.slug = p_flow_slug FOR UPDATE;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'email flow % not found', p_flow_slug USING ERRCODE = 'no_data_found';
   END IF;
+  IF v_status = 'active' AND p_allow_live IS NOT TRUE THEN
+    RAISE EXCEPTION 'email flow % is live', p_flow_slug USING ERRCODE = 'object_not_in_prerequisite_state';
+  END IF;
+
+  -- Marks the flow changed: an activation checked against the old steps fails.
+  UPDATE email_flows SET updated_at = clock_timestamp() WHERE slug = p_flow_slug;
 
   -- Ids in the new list that really are steps of this flow.
   SELECT coalesce(array_agg(e.id), '{}')
@@ -94,7 +112,7 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION email_flow_replace_steps(TEXT, JSONB) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION email_flow_replace_steps(TEXT, JSONB) TO service_role;
+REVOKE ALL ON FUNCTION email_flow_replace_steps(TEXT, JSONB, BOOLEAN) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION email_flow_replace_steps(TEXT, JSONB, BOOLEAN) TO service_role;
 
 COMMIT;

@@ -13,7 +13,7 @@ import { logStaffAction } from '@/lib/audit'
 async function loadFlow(slug: string) {
   const admin = createAdminClient()
   const { data } = await admin.from('email_flows').select('*').eq('slug', slug).maybeSingle()
-  return data as (FlowRow & { description: string | null }) | null
+  return data as (FlowRow & { description: string | null; updated_at: string }) | null
 }
 
 /** One flow: settings, steps, recent enrollments. */
@@ -94,7 +94,14 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
   if (typeof body.sender_id === 'string' && CRM_SENDERS.some((s) => s.id === body.sender_id)) patch.sender_id = body.sender_id
 
   const admin = createAdminClient()
-  const { data, error } = await admin.from('email_flows').update(patch).eq('slug', slug).select('*').single()
+  let update = admin.from('email_flows').update(patch).eq('slug', slug)
+  // Activate only the steps that were just checked: a step save marks the
+  // flow changed (email_flow_replace_steps), and then this matches nothing.
+  if (patch.status === 'active') update = update.eq('updated_at', flow.updated_at)
+  const { data, error } = await update.select('*').single()
+  if (error?.code === 'PGRST116' && patch.status === 'active') {
+    return NextResponse.json({ error: 'The steps changed while this was being activated. Reload and check them again.' }, { status: 409 })
+  }
   if (error) return NextResponse.json({ error: error.message }, { status: 500 })
 
   await logStaffAction(staff.id, body.status ? `flow.${body.status}` : 'flow.update', 'email_flow', slug, patch)

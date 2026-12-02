@@ -53,12 +53,13 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
   if (!flow) return NextResponse.json({ error: 'Flow not found' }, { status: 404 })
 
   const live = flow.status === 'active'
-  if (live && !canSendMarketing(staff.role)) {
-    return NextResponse.json(
+  const mayChangeLive = canSendMarketing(staff.role)
+  const liveRefusal = () =>
+    NextResponse.json(
       { error: 'This flow is live. Ask an admin to pause it before you edit its steps, or to make the change.' },
       { status: 409 }
     )
-  }
+  if (live && !mayChangeLive) return liveRefusal()
 
   const rows = body.steps.map((s: Record<string, unknown>) => ({
     id: isUuid(s.id) ? s.id : null,
@@ -93,7 +94,14 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
     }
   }
 
-  const { data: steps, error } = await admin.rpc('email_flow_replace_steps', { p_flow_slug: slug, p_steps: rows })
+  // The database checks again, under the flow's lock, that a flow activated
+  // since it was read above is not changed by someone who may not.
+  const { data: steps, error } = await admin.rpc('email_flow_replace_steps', {
+    p_flow_slug: slug,
+    p_steps: rows,
+    p_allow_live: mayChangeLive,
+  })
+  if (error?.code === '55000') return liveRefusal()
   if (error) {
     console.error('[flows/steps] save failed:', error.message)
     return NextResponse.json({ error: 'Could not save the steps. Nothing was changed.' }, { status: 500 })

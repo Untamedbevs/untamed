@@ -62,9 +62,22 @@ if (PGlite) {
     await assert.rejects(() => db.query(`SELECT * FROM email_flow_replace_steps($1, $2::jsonb)`, [SLUG, '{"not":"a list"}']), /JSON array/)
   })
 
+  test('R12: a live flow\'s steps are replaced only for a caller allowed to change a live flow, checked under the lock', async () => {
+    await save([step('Welcome')])
+    const flowRow = async () => (await db.query(`SELECT status, updated_at FROM email_flows WHERE slug = $1`, [SLUG])).rows[0]
+    const before = (await flowRow()).updated_at
+    await db.query(`UPDATE email_flows SET status = 'active' WHERE slug = $1`, [SLUG])
+    await assert.rejects(() => save([step('Rewritten after activation')]), (err) => err.code === '55000' && /live/.test(err.message))
+    assert.deepEqual((await current()).map((s) => s.subject), ['Welcome'], 'nothing changed')
+    const allowedSave = (await db.query(`SELECT * FROM email_flow_replace_steps($1, $2::jsonb, true)`, [SLUG, JSON.stringify([step('Admin edit')])])).rows
+    assert.deepEqual(allowedSave.map((s) => s.subject), ['Admin edit'])
+    assert.ok((await flowRow()).updated_at > before, 'a save marks the flow changed, so an activation checked against older steps is refused')
+    await db.query(`UPDATE email_flows SET status = 'draft' WHERE slug = $1`, [SLUG])
+  })
+
   test('only the service role may call it, and the migration can run again', async () => {
     await applyMigration(db, '00049_email_flow_steps_atomic.sql')
-    const allowed = async (role) => (await db.query(`SELECT has_function_privilege($1, 'email_flow_replace_steps(text, jsonb)', 'EXECUTE') AS ok`, [role])).rows[0].ok
+    const allowed = async (role) => (await db.query(`SELECT has_function_privilege($1, 'email_flow_replace_steps(text, jsonb, boolean)', 'EXECUTE') AS ok`, [role])).rows[0].ok
     assert.deepEqual([await allowed('service_role'), await allowed('anon'), await allowed('authenticated')], [true, false, false])
   })
 }
