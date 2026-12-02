@@ -5,10 +5,13 @@ import { assertVideoInputsValid, buildVideoFalInput } from '@/lib/flow/fal-video
 import { resolveFalVideoModel } from '@/lib/fal-generate-models'
 import { NextRequest, NextResponse } from 'next/server'
 import { resolveStaff } from '@/lib/auth/resolve-staff'
+import { generationLimitResponse } from '@/lib/studio/generation-limit'
 
 export async function POST(request: NextRequest) {
   const staff = await resolveStaff()
   if (!staff) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  const overLimit = await generationLimitResponse(staff.id)
+  if (overLimit) return overLimit
 
   let flowPostId: string | undefined
 

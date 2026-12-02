@@ -3,6 +3,11 @@ import { z } from 'zod'
 import { NextRequest, NextResponse } from 'next/server'
 import { getBrandPromptContext } from '@/lib/brand-kit'
 import { resolveStaff } from '@/lib/auth/resolve-staff'
+import { generationLimitResponse } from '@/lib/studio/generation-limit'
+import { resolvePlanModel } from '@/lib/ai-plan-models'
+
+const MAX_POSTS = 30
+const MAX_CONCEPT_LENGTH = 4000
 
 const postSchema = z.object({
   posts: z.array(
@@ -21,14 +26,20 @@ const postSchema = z.object({
 export async function POST(request: NextRequest) {
   const staff = await resolveStaff()
   if (!staff) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  const overLimit = await generationLimitResponse(staff.id)
+  if (overLimit) return overLimit
 
   try {
     const body = await request.json()
     const { concept, reference_media_urls, platform_targets, post_count, content_mix, model } = body
 
-    if (!concept) {
+    if (!concept || typeof concept !== 'string') {
       return NextResponse.json({ error: 'Campaign concept is required' }, { status: 400 })
     }
+    if (concept.length > MAX_CONCEPT_LENGTH) {
+      return NextResponse.json({ error: `Keep the concept under ${MAX_CONCEPT_LENGTH} characters` }, { status: 400 })
+    }
+    const postCount = Math.min(MAX_POSTS, Math.max(1, Math.floor(Number(post_count)) || 8))
 
     const brandContext = getBrandPromptContext()
 
@@ -51,7 +62,8 @@ export async function POST(request: NextRequest) {
 - General purpose: square_1_1`
 
     const result = await generateObject({
-      model: model || 'google/gemini-2.5-flash',
+      // Only models on our list; anything else falls back to the default.
+      model: resolvePlanModel(model),
       schema: postSchema,
       prompt: `You are a creative director working on a social media campaign. Here is the brand you are creating for:
 
@@ -59,7 +71,7 @@ ${brandContext}
 
 ---
 
-Create a sequence of ${post_count || 8} social media posts for this campaign concept:
+Create a sequence of ${postCount} social media posts for this campaign concept:
 
 "${concept}"
 

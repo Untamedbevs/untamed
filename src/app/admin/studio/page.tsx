@@ -36,6 +36,7 @@ import {
   videoModelIsTextToVideoOnly,
   videoModelRequiresFirstAndLastFrame,
 } from '@/lib/fal-generate-models'
+import { AI_PLAN_MODELS, DEFAULT_AI_PLAN_MODEL } from '@/lib/ai-plan-models'
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -116,19 +117,7 @@ const MODE_OPTIONS = [
   { value: 'video', label: 'Video', icon: Film, desc: 'Animated clip' },
 ]
 
-const AI_MODELS = [
-  { value: 'google/gemini-2.5-flash', label: 'Gemini 2.5 Flash', tier: 'Fast', price: '$0.30' },
-  { value: 'xai/grok-4.1-fast-non-reasoning', label: 'Grok 4.1 Fast', tier: 'Fast', price: '$0.20' },
-  { value: 'openai/gpt-5-mini', label: 'GPT-5 Mini', tier: 'Fast', price: '$0.25' },
-  { value: 'deepseek/deepseek-v3.2', label: 'DeepSeek V3.2', tier: 'Fast', price: '$0.26' },
-  { value: 'anthropic/claude-sonnet-4.6', label: 'Claude Sonnet 4.6', tier: 'Quality', price: '$3.00' },
-  { value: 'openai/gpt-5', label: 'GPT-5', tier: 'Quality', price: '$1.25' },
-  { value: 'google/gemini-2.5-pro', label: 'Gemini 2.5 Pro', tier: 'Quality', price: '$1.25' },
-  { value: 'xai/grok-4', label: 'Grok 4', tier: 'Quality', price: '$3.00' },
-  { value: 'openai/gpt-5.2', label: 'GPT-5.2', tier: 'Premium', price: '$1.75' },
-  { value: 'anthropic/claude-opus-4.6', label: 'Claude Opus 4.6', tier: 'Premium', price: '$5.00' },
-  { value: 'google/gemini-3.1-pro-preview', label: 'Gemini 3.1 Pro', tier: 'Premium', price: '$2.00' },
-]
+const AI_MODELS = AI_PLAN_MODELS
 
 const TIER_COLORS: Record<string, string> = {
   Fast: 'text-[#4A7C0F]',
@@ -322,7 +311,7 @@ function StudioContent() {
   const [postCount, setPostCount] = useState(8)
   const [contentMix, setContentMix] = useState<'images' | 'mixed'>('images')
   const [platformTargets, setPlatformTargets] = useState<string[]>(['instagram'])
-  const [aiModel, setAiModel] = useState('google/gemini-2.5-flash')
+  const [aiModel, setAiModel] = useState<string>(DEFAULT_AI_PLAN_MODEL)
   const [plannedPosts, setPlannedPosts] = useState<PlannedPost[]>([])
   const [planLoading, setPlanLoading] = useState(false)
 

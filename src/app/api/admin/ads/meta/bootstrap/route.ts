@@ -1,11 +1,15 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { resolveStaff } from '@/lib/auth/resolve-staff'
+import { canManageAds, resolveStaff } from '@/lib/auth/resolve-staff'
 import { isMetaAdsConfigured } from '@/lib/ads/meta-graph'
 import { bootstrapFlRetailCampaigns } from '@/lib/ads/meta-bootstrap'
 
 export async function POST(request: NextRequest) {
   const staff = await resolveStaff()
   if (!staff) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  // Paid campaigns spend the client's money: admins only (it was any staff).
+  if (!canManageAds(staff.role)) {
+    return NextResponse.json({ error: 'Only an admin can create ad campaigns.' }, { status: 403 })
+  }
   if (!isMetaAdsConfigured()) {
     return NextResponse.json({ error: 'Meta Ads API is not configured' }, { status: 400 })
   }

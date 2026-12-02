@@ -4,6 +4,7 @@ import { S3Client, PutObjectCommand } from '@aws-sdk/client-s3'
 import { NextRequest, NextResponse } from 'next/server'
 import { resolveStaff } from '@/lib/auth/resolve-staff'
 import { isLibraryKey } from '@/lib/media/library-key'
+import { ilikeAny } from '@/lib/supabase/search'
 
 function getS3Client() {
   return new S3Client({
@@ -73,7 +74,8 @@ export async function GET(request: NextRequest) {
   if (file_type) query = query.eq('file_type', file_type)
   if (folder) query = query.eq('folder', folder)
   if (folder_prefix) query = query.like('folder', `${folder_prefix}%`)
-  if (search) query = query.or(`filename.ilike.%${search}%,alt_text.ilike.%${search}%`)
+  const searchFilter = ilikeAny(['filename', 'alt_text'], search)
+  if (searchFilter) query = query.or(searchFilter)
 
   const { data, error } = await query
 

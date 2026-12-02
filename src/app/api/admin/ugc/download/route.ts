@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { GetObjectCommand } from '@aws-sdk/client-s3'
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
 import { getS3Client } from '@/lib/storage/s3'
-import { resolveStaff } from '@/lib/auth/resolve-staff'
+import { resolveMemberDataStaff } from '@/lib/auth/resolve-staff'
+import { isUgcKey } from '@/lib/ugc/download-key'
 
 export const dynamic = 'force-dynamic'
 
@@ -36,7 +37,8 @@ function s3KeyFromUrl(url: string): string | null {
  * assets live on the CDN/S3 (cross-origin), where <a download> is ignored.
  */
 export async function GET(request: NextRequest) {
-  const staff = await resolveStaff()
+  // The UGC tool is closed to limited contractors (admin-access.ts); so is this.
+  const staff = await resolveMemberDataStaff()
   if (!staff) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
@@ -47,7 +49,7 @@ export async function GET(request: NextRequest) {
   }
 
   const key = s3KeyFromUrl(url)
-  if (!key || key.includes('..')) {
+  if (!key || !isUgcKey(key)) {
     return NextResponse.json({ error: 'URL is not a recognized media asset' }, { status: 400 })
   }
 

@@ -81,6 +81,21 @@ export const settings = {
   requirePostalAddress: () => flag('EMAIL_REQUIRE_POSTAL_ADDRESS'),
 
   /**
+   * STUDIO_GENERATIONS_PER_DAY (default 300 per staff member; 0 = no limit).
+   *
+   * How many AI generations (campaign plans, images, edits, videos) one staff
+   * account may start in 24 hours. Each one is billed. There was no limit, so
+   * a runaway script or a stolen login could spend without bound; 300 is far
+   * above a working day in the Studio.
+   */
+  studioGenerationsPerDay: (): number => {
+    const raw = process.env.STUDIO_GENERATIONS_PER_DAY?.trim()
+    if (!raw) return 300
+    const value = Number(raw)
+    return Number.isFinite(value) && value >= 0 ? Math.floor(value) : 300
+  },
+
+  /**
    * Who is emailed when something needs a person. Comma-separated addresses.
    * Each falls back as noted, so a notification always has somewhere to go.
    */

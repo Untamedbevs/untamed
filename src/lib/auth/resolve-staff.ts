@@ -31,6 +31,31 @@ export function canSendMarketing(role: string): boolean {
   return role === 'super_admin' || role === 'admin'
 }
 
+/** Retail and creator leads are people's contact details, like CRM contacts. */
+export function canViewLeads(role: string): boolean {
+  return canViewContacts(role)
+}
+
+/** Publishing to the brand's social accounts is public and can't be taken back. */
+export function canPublishSocial(role: string): boolean {
+  return role !== 'contractor_limited'
+}
+
+/** Starting, pausing or creating paid ad campaigns spends the client's money. */
+export function canManageAds(role: string): boolean {
+  return role === 'super_admin' || role === 'admin'
+}
+
+/** Manual point adjustments create or remove value outside any earning rule. */
+export function canAdjustPoints(role: string): boolean {
+  return role === 'super_admin' || role === 'admin'
+}
+
+/** Files staff marked private in the media library. */
+export function canOpenPrivateMedia(role: string): boolean {
+  return role !== 'contractor_limited'
+}
+
 /**
  * Resolve the current authenticated staff member from the request session.
  * Returns the staff row or null if not authenticated / not an active staff member.

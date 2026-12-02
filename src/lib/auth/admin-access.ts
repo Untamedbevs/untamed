@@ -14,7 +14,7 @@ export const ADMIN_HOME_PATH = '/admin'
 /** Where a signed-in customer who wanders into /admin is sent. */
 export const NON_STAFF_HOME_PATH = '/portal'
 
-/** Limited contractors don't see member data, contact records or the financial tools. */
+/** Limited contractors don't see member data, contact records, leads or the financial tools. */
 export const CONTRACTOR_LIMITED_BLOCKED_PATHS = [
   '/admin/loyalty',
   '/admin/orders',
@@ -24,7 +24,15 @@ export const CONTRACTOR_LIMITED_BLOCKED_PATHS = [
   '/admin/crm/contacts',
   '/admin/crm/outreach',
   '/admin/crm/email/settings',
+  '/admin/influencers',
 ]
+
+/**
+ * Blocked for limited contractors as this page only, not the pages under it:
+ * the retail workbench lists leads (people's contact details), while
+ * Locations, Performance, Meta Ads and the UTM builder beneath it do not.
+ */
+export const CONTRACTOR_LIMITED_BLOCKED_EXACT = ['/admin/retail']
 
 /** Admins and super admins only (not contractors). */
 export const ADMIN_ONLY_PATHS = ['/admin/view-as', '/admin/rewards', '/admin/system']
@@ -48,7 +56,10 @@ export function canOpenAdminPath(role: string | null | undefined, pathname: stri
   if (underAny(pathname, SUPER_ADMIN_ONLY_PATHS)) return false
   if (role === 'admin') return true
   if (underAny(pathname, ADMIN_ONLY_PATHS)) return false
-  if (role === 'contractor_limited' && underAny(pathname, CONTRACTOR_LIMITED_BLOCKED_PATHS)) return false
+  if (role === 'contractor_limited') {
+    if (underAny(pathname, CONTRACTOR_LIMITED_BLOCKED_PATHS)) return false
+    if (CONTRACTOR_LIMITED_BLOCKED_EXACT.includes(pathname.replace(/\/+$/, '') || '/')) return false
+  }
   return true
 }
 

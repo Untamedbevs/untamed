@@ -2,7 +2,7 @@ import { createAdminClient } from '@/lib/supabase/admin'
 import { S3Client, GetObjectCommand } from '@aws-sdk/client-s3'
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
 import { NextRequest, NextResponse } from 'next/server'
-import { resolveStaff } from '@/lib/auth/resolve-staff'
+import { canOpenPrivateMedia, resolveStaff } from '@/lib/auth/resolve-staff'
 import { isLibraryKey } from '@/lib/media/library-key'
 
 function getS3Client() {
@@ -21,6 +21,9 @@ export async function GET(
 ) {
   const staff = await resolveStaff()
   if (!staff) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  if (!canOpenPrivateMedia(staff.role)) {
+    return NextResponse.json({ error: 'Your role cannot open private files.' }, { status: 403 })
+  }
 
   const { id } = await params
   const supabase = createAdminClient()

@@ -40,6 +40,8 @@ interface AuthUser {
   created_at: string
   is_linked: boolean
   linked_staff_name: string | null
+  /** False for a sign-in the site did not create or whose email is unconfirmed. */
+  can_link?: boolean
 }
 
 type PageTab = 'staff' | 'auth_users'
@@ -295,6 +297,8 @@ export default function StaffManagementPage() {
 
   const unlinkedAuthUsers = authUsers.filter(u => {
     if (u.is_linked) return false
+    // The server refuses these, so don't offer them in the picker.
+    if (u.can_link === false) return false
     if (authSearch) {
       const q = authSearch.toLowerCase()
       return u.email.toLowerCase().includes(q) || u.full_name.toLowerCase().includes(q)
@@ -457,6 +461,13 @@ export default function StaffManagementPage() {
                             <span className="text-xs px-2.5 py-1 rounded-full bg-[#4A7C0F]/15 text-[#4A7C0F] inline-flex items-center gap-1">
                               <Link2 className="w-3 h-3" />
                               {u.linked_staff_name || 'Linked'}
+                            </span>
+                          ) : u.can_link === false ? (
+                            <span
+                              className="text-xs text-[#FF8C2A]"
+                              title="This sign-in was not created by the site, or its email was never confirmed. It cannot be given staff access."
+                            >
+                              Cannot be linked
                             </span>
                           ) : (
                             <span className="text-xs text-[#666]">Not linked</span>

@@ -54,9 +54,35 @@ class Query {
   constructor(db, table) {
     Object.assign(this, { db, table, op: 'select', filters: [], returning: false, mode: null, rangeArgs: null, limitN: null })
   }
-  select(_columns, opts = {}) {
+  select(columns, opts = {}) {
     if (this.op !== 'select') this.returning = true
-    else { this.countMode = opts.count || null; this.head = !!opts.head }
+    else { this.countMode = opts.count || null; this.head = !!opts.head; this.columns = columns ?? '*' }
+    return this
+  }
+  /**
+   * A plain column list ("id, email") returns only those columns, as the real API does, so a test
+   * can tell that a route never fetched a field. "*" and lists with embedded tables return whole rows.
+   */
+  project(row) {
+    const list = typeof this.columns === 'string' ? this.columns : '*'
+    if (list.includes('*') || list.includes('(') || list.includes(':')) return row
+    const out = {}
+    for (const name of list.split(',').map((c) => c.trim()).filter(Boolean)) out[name] = row[name] ?? null
+    return out
+  }
+  /** `a.ilike.%x%,b.eq.y`: any one condition matching keeps the row. */
+  or(filter) {
+    const tests = String(filter).split(',').map((part) => {
+      const [column, op, ...rest] = part.split('.')
+      const value = rest.join('.')
+      if (op === 'ilike') {
+        const needle = value.replace(/^%|%$/g, '').toLowerCase()
+        return (r) => String(r[column] ?? '').toLowerCase().includes(needle)
+      }
+      if (op === 'eq') return (r) => String(r[column] ?? '') === value.replace(/^"|"$/g, '')
+      throw new Error(`fake db: unsupported or() condition ${part}`)
+    })
+    this.filters.push((r) => tests.some((t) => t(r)))
     return this
   }
   insert(rows) { this.op = 'insert'; this.payload = [rows].flat(); return this }
@@ -114,7 +140,7 @@ class Query {
       if (this.rangeArgs) list = list.slice(this.rangeArgs[0], this.rangeArgs[1] + 1)
       if (this.limitN != null) list = list.slice(0, this.limitN)
       if (this.head) return { data: null, count: total, error: null }
-      const result = shape(list.map(copy))
+      const result = shape(list.map((r) => this.project(copy(r))))
       return this.countMode ? { ...result, count: total } : result
     }
     if (this.op === 'insert') {

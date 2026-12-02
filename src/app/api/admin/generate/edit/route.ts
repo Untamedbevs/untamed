@@ -11,6 +11,7 @@ import {
 } from '@/lib/fal-generate-models'
 import { NextRequest, NextResponse } from 'next/server'
 import { resolveStaff } from '@/lib/auth/resolve-staff'
+import { generationLimitResponse } from '@/lib/studio/generation-limit'
 
 type FalImageSize = 'square' | 'square_hd' | 'landscape_16_9' | 'portrait_16_9' | 'portrait_4_3' | 'landscape_4_3'
 
@@ -26,6 +27,8 @@ const BRAND_STYLE_SUFFIX = `Style: ${BRAND_KIT.aesthetic.photography}. Color pal
 export async function POST(request: NextRequest) {
   const staff = await resolveStaff()
   if (!staff) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  const overLimit = await generationLimitResponse(staff.id)
+  if (overLimit) return overLimit
 
   try {
     const body = await request.json()

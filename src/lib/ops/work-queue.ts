@@ -31,8 +31,8 @@ interface QueueDefinition {
 
 export const WORK_QUEUES: QueueDefinition[] = [
   { key: 'contact', label: 'Contact messages to answer', href: '/admin/contact', table: 'contact_submissions', where: ['status', 'new'], dateColumn: 'created_at', audience: 'member-data' },
-  { key: 'retailLeads', label: 'New retail leads', href: '/admin/retail', table: 'distributor_leads', where: ['status', 'new'], dateColumn: 'created_at', audience: 'all' },
-  { key: 'creatorLeads', label: 'New creator applications', href: '/admin/influencers', table: 'influencer_leads', where: ['status', 'new'], dateColumn: 'created_at', audience: 'all' },
+  { key: 'retailLeads', label: 'New retail leads', href: '/admin/retail', table: 'distributor_leads', where: ['status', 'new'], dateColumn: 'created_at', audience: 'member-data' },
+  { key: 'creatorLeads', label: 'New creator applications', href: '/admin/influencers', table: 'influencer_leads', where: ['status', 'new'], dateColumn: 'created_at', audience: 'member-data' },
   { key: 'receipts', label: 'Receipts to review', href: '/admin/loyalty', table: 'loyalty_receipts', where: ['status', 'pending'], dateColumn: 'created_at', audience: 'member-data' },
   { key: 'redemptions', label: 'Redemptions to fulfil', href: '/admin/loyalty', table: 'loyalty_redemptions', where: ['status', 'pending'], dateColumn: 'created_at', audience: 'member-data' },
   { key: 'ugc', label: 'Posts to review', href: '/admin/ugc', table: 'ugc_submissions', where: ['status', 'pending'], dateColumn: 'created_at', audience: 'member-data' },

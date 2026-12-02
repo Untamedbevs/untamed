@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { APP_ACCOUNT_METADATA } from '@/lib/auth/app-account'
+import { APP_ACCOUNT_METADATA, isAppAccount } from '@/lib/auth/app-account'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { createClient as createServerClient } from '@/lib/supabase/server'
 
@@ -71,6 +71,21 @@ export async function POST(request: NextRequest) {
     const { data: authUser, error: authErr } = await supabase.auth.admin.getUserById(auth_user_id)
     if (authErr || !authUser?.user) {
       return NextResponse.json({ error: 'Auth user not found' }, { status: 404 })
+    }
+    // Supabase's public sign-up can be called by anyone with the site's public
+    // key, so a sign-in can exist that nobody here created, holding an email
+    // address its owner never confirmed. Giving one of those staff access
+    // would hand the admin to whoever chose its password. Only link sign-ins
+    // the site created (they carry a marker only the server can set) whose
+    // owner has proved the address.
+    if (!isAppAccount(authUser.user) || !authUser.user.email_confirmed_at) {
+      return NextResponse.json(
+        {
+          error:
+            'This sign-in was not created by the site, or its email was never confirmed, so it cannot be given staff access. Create the staff member with an email and password instead.',
+        },
+        { status: 400 }
+      )
     }
     resolvedEmail = resolvedEmail || authUser.user.email?.toLowerCase()
 

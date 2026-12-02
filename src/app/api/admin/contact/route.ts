@@ -12,7 +12,8 @@ export async function GET() {
 
     const { data: submissions, error } = await supabase
       .from('contact_submissions')
-      .select('*')
+      // Not the visitor's IP address or browser: nobody answering mail needs them.
+      .select('id, name, email, subject, message, status, admin_notes, replied_at, created_at')
       .order('created_at', { ascending: false })
 
     if (error) throw error

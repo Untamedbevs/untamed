@@ -1,7 +1,7 @@
 import { createAdminClient } from '@/lib/supabase/admin'
 import { publishToFacebook, publishToInstagram, type PublishResult } from '@/lib/social/meta-publish'
 import { NextRequest, NextResponse } from 'next/server'
-import { resolveStaff } from '@/lib/auth/resolve-staff'
+import { canPublishSocial, resolveStaff } from '@/lib/auth/resolve-staff'
 
 /**
  * Statuses staff may publish from (the route has always allowed everything
@@ -22,6 +22,10 @@ export async function POST(
 ) {
   const staff = await resolveStaff()
   if (!staff) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  // Posting to the brand's accounts is public and immediate.
+  if (!canPublishSocial(staff.role)) {
+    return NextResponse.json({ error: 'Your role cannot publish posts.' }, { status: 403 })
+  }
 
   const { id } = await params
   const supabase = createAdminClient()

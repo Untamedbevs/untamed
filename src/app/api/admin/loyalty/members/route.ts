@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { resolveMemberDataStaff } from '@/lib/auth/resolve-staff'
+import { ilikeAny } from '@/lib/supabase/search'
+
+/** Columns the members list may be sorted by (the value comes from the query string). */
+const SORTABLE = new Set(['created_at', 'email', 'first_name', 'points_balance', 'favorite_drink_slug'])
 
 export async function GET(request: NextRequest) {
   const staff = await resolveMemberDataStaff()
@@ -12,7 +16,8 @@ export async function GET(request: NextRequest) {
 
     const search = searchParams.get('search')
     const drinkSlug = searchParams.get('drink')
-    const sortBy = searchParams.get('sort') || 'created_at'
+    const requestedSort = searchParams.get('sort') || 'created_at'
+    const sortBy = SORTABLE.has(requestedSort) ? requestedSort : 'created_at'
     const order = searchParams.get('order') === 'asc' ? true : false
 
     let query = supabase
@@ -20,9 +25,8 @@ export async function GET(request: NextRequest) {
       .select('*')
       .order(sortBy, { ascending: order })
 
-    if (search) {
-      query = query.or(`email.ilike.%${search}%,first_name.ilike.%${search}%`)
-    }
+    const filter = ilikeAny(['email', 'first_name'], search)
+    if (filter) query = query.or(filter)
 
     if (drinkSlug) {
       query = query.eq('favorite_drink_slug', drinkSlug)

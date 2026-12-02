@@ -206,8 +206,9 @@ test('the work queue shows each role only the queues it may see, and counts what
   assert.equal(full.includes('claims'), false)
   assert.equal(full.includes('alerts'), false)
 
+  // Every queue is about people's records (members, contacts, leads), which limited contractors don't see.
   seed('contractor_limited')
-  assert.deepEqual((await (await workQueue.GET()).json()).queues.map((q) => q.key), ['retailLeads', 'creatorLeads'])
+  assert.deepEqual((await (await workQueue.GET()).json()).queues.map((q) => q.key), [])
 
   seed('admin')
   world.user = null
