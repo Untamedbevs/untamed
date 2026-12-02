@@ -253,7 +253,7 @@ function AdminUgcCard({ submission }: { submission: AdminUgcSubmission }) {
     >
       <div className="aspect-square bg-[#0A0A0A] relative overflow-hidden">
         {thumb ? (
-          // eslint-disable-next-line @next/next/no-img-element
+           
           <img
             src={thumb}
             alt={submission.caption || 'UGC'}

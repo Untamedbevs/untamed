@@ -162,7 +162,6 @@ export default function AdminLoyaltyPage() {
       }
       return next
     })
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [receipts])
 
   async function reviewReceipt(receiptId: string, action: 'approve' | 'reject') {

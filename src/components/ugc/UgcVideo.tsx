@@ -237,7 +237,7 @@ export function UgcVideo({
         className={`relative bg-[#0A0A0A] border border-[#2A2A2A] rounded-xl overflow-hidden ${className}`}
       >
         {resolvedPoster && (
-          // eslint-disable-next-line @next/next/no-img-element
+           
           <img
             src={resolvedPoster}
             alt=""
@@ -289,7 +289,7 @@ export function UgcVideo({
       ) : (
         <div className="w-full h-full min-h-[200px] flex items-center justify-center">
           {resolvedPoster ? (
-            // eslint-disable-next-line @next/next/no-img-element
+             
             <img
               src={resolvedPoster}
               alt="Video thumbnail"

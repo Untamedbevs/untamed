@@ -3,6 +3,7 @@ import { createHash, timingSafeEqual } from 'crypto'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { creditOnlineOrder, parseAccelPaySale } from '@/lib/loyalty/orders'
 import { captureWebhookEvent } from '@/lib/shop/webhook-capture'
+import type { AccelPayJson } from '@/lib/shop/accelpay-json'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -50,7 +51,7 @@ function parseShipmentEvent(
   body: unknown
 ): { saleId: number; status: string | null } | null {
   if (!body || typeof body !== 'object') return null
-  const b = body as Record<string, any>
+  const b = body as AccelPayJson
   const saleId = Number(b.saleId)
   if (!Number.isFinite(saleId) || saleId <= 0) return null
   const looksLikeShipment =

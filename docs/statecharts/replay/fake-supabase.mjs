@@ -118,7 +118,7 @@ class Query {
       const out = []
       for (const row of this.payload) {
         const hit = rows.find((r) => this.conflict.every((c) => r[c] === row[c]))
-        if (hit) Object.assign(hit, copy(row)), out.push(hit)
+        if (hit) { Object.assign(hit, copy(row)); out.push(hit) }
         else { const added = { id: randomUUID(), ...copy(row) }; rows.push(added); out.push(added) }
       }
       return this.returning ? shape(out.map(copy)) : { data: null, error: null }

@@ -2,7 +2,7 @@ export const dynamic = 'force-dynamic'
 
 import { NextRequest, NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/admin'
-import { queryRecipients, type BlastFilters, type BlastRecipient } from '@/lib/crm/blast-filters'
+import { queryRecipients, type BlastFilters } from '@/lib/crm/blast-filters'
 import { getSenderById, DEFAULT_CRM_SENDER } from '@/lib/crm/senders'
 import { resolveMemberDataStaff } from '@/lib/auth/resolve-staff'
 import { filterSuppressed } from '@/lib/messaging/suppressions'

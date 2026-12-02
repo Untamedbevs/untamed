@@ -255,7 +255,7 @@ export default function AdminUgcDetailPage({
                       className="w-full h-full"
                     />
                   ) : (
-                    // eslint-disable-next-line @next/next/no-img-element
+                     
                     <img
                       src={asset.url}
                       alt={submission.caption || 'UGC'}

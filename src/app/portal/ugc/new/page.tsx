@@ -399,7 +399,7 @@ export default function NewUgcSubmissionPage() {
                     playsInline
                   />
                 ) : (
-                  // eslint-disable-next-line @next/next/no-img-element
+                   
                   <img
                     src={item.previewUrl}
                     alt={item.file.name}

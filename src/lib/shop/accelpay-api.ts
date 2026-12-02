@@ -5,6 +5,8 @@
  * via env so we can point at staging vs production without code changes.
  */
 
+import type { AccelPayJson } from '@/lib/shop/accelpay-json'
+
 const DEFAULT_API_BASE = 'https://api.accelpay.io'
 const DEFAULT_BRAND_ID = '5008728'
 
@@ -30,7 +32,7 @@ export async function fetchRecentSales(opts: {
   endTime?: number
   saleStatus?: string
   limit?: number
-} = {}): Promise<any[]> {
+} = {}): Promise<AccelPayJson[]> {
   const token = process.env.ACCELPAY_API_TOKEN
   if (!token) throw new Error('ACCELPAY_API_TOKEN is not set')
 

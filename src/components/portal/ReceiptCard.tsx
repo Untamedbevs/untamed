@@ -45,7 +45,7 @@ export function ReceiptCard({
     >
       <div className="aspect-square bg-[#0A0A0A] relative overflow-hidden">
         {cover ? (
-          // eslint-disable-next-line @next/next/no-img-element
+           
           <img
             src={cover}
             alt="Receipt"

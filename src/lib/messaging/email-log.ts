@@ -20,12 +20,14 @@ import {
 
 /** The email went out but its log row couldn't be written. */
 export class EmailLogError extends Error {
-  constructor(
-    readonly messageId: string,
-    detail: string
-  ) {
+  // A plain field, not a constructor parameter property, so Node can load this
+  // file for tests by stripping types alone.
+  readonly messageId: string
+
+  constructor(messageId: string, detail: string) {
     super(`Email sent (message ID: ${messageId}) but failed to log to database: ${detail}`)
     this.name = 'EmailLogError'
+    this.messageId = messageId
   }
 }
 

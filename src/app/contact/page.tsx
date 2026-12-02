@@ -1,6 +1,7 @@
 'use client'
 
 import { useState } from 'react'
+import Link from 'next/link'
 import { motion } from 'framer-motion'
 import {
   Mail, User, MessageSquare, Send,
@@ -109,12 +110,12 @@ export default function ContactPage() {
               <p className="text-untamed-white-muted mb-8 max-w-sm mx-auto">
                 Thanks for reaching out. Our team will get back to you within 24–48 hours.
               </p>
-              <a
+              <Link
                 href="/"
                 className="inline-flex items-center gap-2 px-6 py-3 rounded-full border border-card-border text-white font-medium transition-all hover:bg-untamed-black-light"
               >
                 Back to Home
-              </a>
+              </Link>
             </motion.div>
           ) : (
             <motion.form

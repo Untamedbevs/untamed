@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Camera,
-  Loader2,
   Mic,
   Pause,
   Play,
@@ -414,7 +413,7 @@ export function UgcRecorder({
             className="w-full rounded-xl bg-black"
           />
         ) : (
-          // eslint-disable-next-line @next/next/no-img-element
+           
           <img
             src={previewUrl}
             alt="Captured"

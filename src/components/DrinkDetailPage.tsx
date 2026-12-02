@@ -1,7 +1,6 @@
 'use client'
 
 import Image from 'next/image'
-import Link from 'next/link'
 import { motion } from 'framer-motion'
 import { Droplets, Martini, Flame } from 'lucide-react'
 import type { Drink } from '@/lib/drinks'

@@ -13,6 +13,7 @@
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js'
+import type { AccelPayJson } from '@/lib/shop/accelpay-json'
 import { isMetaCapiConfigured, sendMetaCapiEvent } from '@/lib/tracking/meta-capi'
 import { attributionBelongsToOrder } from '@/lib/tracking/attribution-window'
 
@@ -71,7 +72,7 @@ export async function sendOrderPurchaseToMeta(
       .maybeSingle()
     if (!order) return // Not created yet, or already sent.
 
-    const raw = (order.raw_payload ?? {}) as Record<string, any>
+    const raw = (order.raw_payload ?? {}) as AccelPayJson
     const buyer = (raw.buyerDetail ?? raw.shippingDetail ?? {}) as Record<string, unknown>
     const shipping = (raw.shippingDetail ?? {}) as Record<string, unknown>
 

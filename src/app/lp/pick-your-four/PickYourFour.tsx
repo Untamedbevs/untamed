@@ -37,8 +37,6 @@ const martinisPerBox = (d: Drink) => Math.round(d.priceCents / d.pricePerCocktai
 /** Every box is a 4-pack of cans. */
 const CANS_PER_BOX = 4
 const shortFlavor = (d: Drink) => d.flavor.replace(/ Martini$/, '')
-/** Hides the scrollbar on the swipeable rows. */
-const NO_SCROLLBAR = '[scrollbar-width:none] [&::-webkit-scrollbar]:hidden'
 
 function countBySlug(boxes: string[]): Record<string, number> {
   const counts: Record<string, number> = {}

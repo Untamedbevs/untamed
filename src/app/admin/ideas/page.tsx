@@ -1,23 +1,18 @@
 'use client'
 
 import { useEffect, useState, useCallback } from 'react'
-import { useRouter } from 'next/navigation'
 import {
   Plus,
   LayoutGrid,
   List,
   Search,
   X,
-  ChevronDown,
   Calendar,
-  Tag,
   User,
   Loader2,
   Trash2,
   Edit3,
-  GripVertical,
   Upload,
-  Image as ImageIcon,
   Wand2,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'

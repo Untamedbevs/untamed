@@ -2,6 +2,7 @@
 
 import { Suspense, useCallback, useState } from 'react'
 import Image from 'next/image'
+import Link from 'next/link'
 import { motion } from 'framer-motion'
 import { Check, Store, Truck, Utensils } from 'lucide-react'
 import { DistributorLeadForm } from '@/components/referral/DistributorLeadForm'
@@ -59,10 +60,10 @@ export function RetailCampaignLanding({ page }: { page: RetailLandingPage }) {
       />
 
       <header className="flex items-center justify-between px-4 sm:px-6 lg:px-8 py-5">
-        <a href="/" className="flex items-center gap-3">
+        <Link href="/" className="flex items-center gap-3">
           <Image src="/images/logo-mark.png" alt="Untamed Beverages" width={40} height={40} className="h-10 w-10" />
           <Image src="/images/logo-text.png" alt="Untamed Beverages" width={140} height={28} className="h-6 w-auto hidden sm:block" />
-        </a>
+        </Link>
         <p className="font-condensed text-[11px] uppercase tracking-[0.3em] text-untamed-white-muted">
           {page.eyebrow}
         </p>
@@ -179,10 +180,10 @@ export function RetailCampaignLanding({ page }: { page: RetailLandingPage }) {
 
       <footer className="border-t border-card-border px-4 sm:px-6 lg:px-8 py-8">
         <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-4">
-          <a href="/" className="flex items-center gap-3">
+          <Link href="/" className="flex items-center gap-3">
             <Image src="/images/logo-mark.png" alt="Untamed Beverages" width={32} height={32} className="h-8 w-8" />
             <span className="text-sm text-untamed-white-muted">1 can. 2 martinis. $3 per cocktail.</span>
-          </a>
+          </Link>
           <p className="text-xs text-muted">Must be 21+. Please drink responsibly.</p>
         </div>
       </footer>

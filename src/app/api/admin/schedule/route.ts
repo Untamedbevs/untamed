@@ -22,7 +22,7 @@ export async function GET() {
   }
 
   const flowIds = [...new Set(data.map((d: { flow_id: string }) => d.flow_id))]
-  let mediaMap: Record<string, { id: string; filename: string; url: string; file_type: string }[]> = {}
+  const mediaMap: Record<string, { id: string; filename: string; url: string; file_type: string }[]> = {}
 
   if (flowIds.length > 0) {
     const { data: mediaRows } = await supabase

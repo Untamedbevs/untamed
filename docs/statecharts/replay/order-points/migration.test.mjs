@@ -3,45 +3,21 @@
 // PGlite is one connection, so this checks what each call does, not two calls racing; the
 // row locks are what the TLA+ model and the replays cover.
 //
-// Needs PGlite, which the app doesn't depend on. From the repo root:
-//   npm install --no-save @electric-sql/pglite@0.2.17
-// then from docs/statecharts/replay/order-points/:
+// PGlite is a dev dependency, so `npm ci` installs it and `npm test` runs this file. On its own, from
+// docs/statecharts/replay/order-points/:
 //   node --test migration.test.mjs
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import fs from 'node:fs'
-import path from 'node:path'
+import { loadPGlite, openDatabase } from '../../../../supabase/tests/pglite-harness.mjs'
 
-let PGlite
-try {
-  ;({ PGlite } = await import('@electric-sql/pglite'))
-} catch {
+const PGlite = await loadPGlite()
+if (!PGlite) {
   test('migration functions (skipped: run npm install --no-save @electric-sql/pglite@0.2.17)', { skip: true }, () => {})
 }
 
-const migrations = path.resolve(import.meta.dirname, '../../../../supabase/migrations')
-
-// What Supabase provides that the migrations reference.
-const SUPABASE_STUBS = `
-  CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role;
-  CREATE SCHEMA auth;
-  CREATE TABLE auth.users (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), email text,
-    raw_user_meta_data jsonb DEFAULT '{}'::jsonb, created_at timestamptz DEFAULT now());
-  CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $$ SELECT NULL::uuid $$;
-  CREATE FUNCTION auth.role() RETURNS text LANGUAGE sql STABLE AS $$ SELECT 'service_role'::text $$;
-  CREATE FUNCTION auth.jwt() RETURNS jsonb LANGUAGE sql STABLE AS $$ SELECT '{}'::jsonb $$;
-  CREATE SCHEMA storage;
-  CREATE TABLE storage.buckets (id text PRIMARY KEY, name text, public boolean,
-    file_size_limit bigint, allowed_mime_types text[]);
-  CREATE TABLE storage.objects (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), bucket_id text, name text, owner uuid);
-`
-
 if (PGlite) {
-  const db = new PGlite()
-  await db.exec(SUPABASE_STUBS)
-  for (const file of fs.readdirSync(migrations).filter((f) => f.endsWith('.sql')).sort()) {
-    await db.exec(fs.readFileSync(path.join(migrations, file), 'utf8'))
-  }
+  // Every migration, in file-name order, with the Supabase pieces they reference stubbed in.
+  const db = await openDatabase(PGlite)
 
   const one = async (sql, params) => (await db.query(sql, params)).rows[0]
   const all = async (sql, params) => (await db.query(sql, params)).rows

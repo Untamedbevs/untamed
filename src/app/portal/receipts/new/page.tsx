@@ -276,7 +276,7 @@ export default function NewReceiptPage() {
                 key={item.id}
                 className="relative group bg-[#0A0A0A] border border-[#2A2A2A] rounded-xl overflow-hidden aspect-square"
               >
-                {/* eslint-disable-next-line @next/next/no-img-element */}
+                { }
                 <img
                   src={item.previewUrl}
                   alt={item.file.name}

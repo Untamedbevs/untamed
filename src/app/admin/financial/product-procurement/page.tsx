@@ -346,9 +346,7 @@ function IngredientBarChart({ drinkCalcs }: { drinkCalcs: DrinkCalc[] }) {
 
 function ProductionPieChart({ drinkCalcs }: { drinkCalcs: DrinkCalc[] }) {
   const [hoveredSlice, setHoveredSlice] = useState<string | null>(null)
-  const activeDrinks = drinkCalcs.filter((dc) => dc.cans > 0)
-
-  if (activeDrinks.length === 0) return null
+  const activeDrinks = useMemo(() => drinkCalcs.filter((dc) => dc.cans > 0), [drinkCalcs])
 
   const totalCans = activeDrinks.reduce((s, dc) => s + dc.cans, 0)
   const size = 200
@@ -415,6 +413,9 @@ function ProductionPieChart({ drinkCalcs }: { drinkCalcs: DrinkCalc[] }) {
       return result
     })
   }, [activeDrinks, totalCans, cx, cy, radius, innerRadius])
+
+  // Hooks run on every render, so the empty case returns only after them.
+  if (activeDrinks.length === 0) return null
 
   return (
     <div className="bg-[#141414] border border-[#2A2A2A] rounded-2xl p-6">

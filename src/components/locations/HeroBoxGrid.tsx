@@ -7,7 +7,7 @@ import { siteAssetAbsoluteUrl } from '@/lib/site-assets'
 export function HeroBoxGrid() {
   return (
     <div className="grid grid-cols-4 gap-2 md:gap-3 w-full">
-      {drinks.map((drink, index) => (
+      {drinks.map((drink) => (
         <a
           key={drink.slug}
           href={`/drinks/${drink.slug}`}

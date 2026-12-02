@@ -2,6 +2,7 @@
 
 import { useEffect } from 'react'
 import { REF_COOKIE_NAME } from '@/lib/referral/constants'
+import type { AccelPayJson } from '@/lib/shop/accelpay-json'
 import { LINK_ADD_TO_CART_KEY, LINK_ADD_TO_CART_WINDOW_MS } from '@/lib/tracking/meta-pixel'
 
 const VISITOR_COOKIE = 'ut_visitor_id'
@@ -34,7 +35,7 @@ function fbcFromStoredClick(): string | null {
  * Purchase), so AddToCart and InitiateCheckout are sent from here. Payload
  * shape mirrors AccelPay's handler: amounts are integer cents.
  */
-function trackCartEvent(name: 'AddToCart' | 'InitiateCheckout', value: any): void {
+function trackCartEvent(name: 'AddToCart' | 'InitiateCheckout', value: AccelPayJson | null | undefined): void {
   try {
     if (typeof window.fbq !== 'function') return
     const params: Record<string, unknown> = {}
@@ -44,7 +45,7 @@ function trackCartEvent(name: 'AddToCart' | 'InitiateCheckout', value: any): voi
       params.currency = 'USD'
     }
     const ids = Array.isArray(value?.items)
-      ? value.items.map((i: any) => i?.variant?.id).filter(Boolean).map(String)
+      ? value.items.map((i: AccelPayJson | null) => i?.variant?.id).filter(Boolean).map(String)
       : []
     if (ids.length) {
       params.content_ids = ids

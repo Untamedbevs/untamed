@@ -17,11 +17,13 @@ const TOO_MANY = 'Too many sign-in emails. Please wait a bit and try again.'
 const CANONICAL_SITE_ORIGIN = 'https://untamedbeverages.com'
 
 export class MagicLinkError extends Error {
-  constructor(
-    message: string,
-    readonly status: number
-  ) {
+  // A plain field, not a constructor parameter property, so Node can load this
+  // file for tests by stripping types alone.
+  readonly status: number
+
+  constructor(message: string, status: number) {
     super(message)
+    this.status = status
   }
 }
 

@@ -575,7 +575,7 @@ function FeaturedProof() {
                   className="absolute inset-0 w-full h-full"
                 />
               ) : (
-                // eslint-disable-next-line @next/next/no-img-element
+                 
                 <img
                   src={primary.url}
                   alt={post.caption || 'Untamed community post'}

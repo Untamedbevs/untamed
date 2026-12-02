@@ -13,7 +13,6 @@
  */
 
 import { createHmac, timingSafeEqual } from 'crypto'
-import { getSiteOrigin } from '@/lib/email/config'
 
 interface UnsubscribePayload {
   e: string

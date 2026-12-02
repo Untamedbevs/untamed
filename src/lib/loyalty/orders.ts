@@ -21,6 +21,7 @@ import { ensureReferralParticipant } from '@/lib/referral/helpers'
 import { applyOrderAttribution } from '@/lib/tracking/order-attribution'
 import { attributionBelongsToOrder, isUuid } from '@/lib/tracking/attribution-window'
 import { recordCheckoutConsent } from '@/lib/messaging/checkout-consent'
+import type { AccelPayJson } from '@/lib/shop/accelpay-json'
 
 export interface ParsedSaleItem {
   listingId?: number
@@ -100,7 +101,7 @@ function str(value: unknown): string | null {
  */
 export function parseAccelPaySale(body: unknown): ParsedSale | null {
   if (!body || typeof body !== 'object') return null
-  const b = body as Record<string, any>
+  const b = body as AccelPayJson
 
   const root = b.data ?? b.payload ?? b
   const sale = root?.sale ?? root?.order ?? root?.payload ?? root
@@ -111,7 +112,7 @@ export function parseAccelPaySale(body: unknown): ParsedSale | null {
   // The live webhook uses AccelPay's `brandsale` shape, where line items live in
   // `saleListings` (and prices are integer cents). The documented `bc-sale`
   // client event uses `items` (dollar prices). Support both.
-  let rawItems: any[] = []
+  let rawItems: AccelPayJson[] = []
   let priceIsCents = false
   if (Array.isArray(sale?.saleListings)) {
     rawItems = sale.saleListings

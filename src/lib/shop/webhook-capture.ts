@@ -8,6 +8,7 @@
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js'
+import type { AccelPayJson } from '@/lib/shop/accelpay-json'
 
 function num(value: unknown): number | null {
   const n = Number(value)
@@ -17,7 +18,7 @@ function num(value: unknown): number | null {
 /** Pull a best-effort event/action label and sale id out of any shape. */
 function extract(body: unknown): { eventType: string | null; saleId: number | null } {
   if (!body || typeof body !== 'object') return { eventType: null, saleId: null }
-  const b = body as Record<string, any>
+  const b = body as AccelPayJson
   const root = b.data ?? b.payload ?? b
   const sale = root?.sale ?? root?.order ?? root?.payload ?? root
 

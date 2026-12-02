@@ -4,6 +4,7 @@ import { createAdminClient } from '@/lib/supabase/admin'
 import { accelPayConfigured, fetchRecentSales } from '@/lib/shop/accelpay-api'
 import { creditOnlineOrder, parseAccelPaySale } from '@/lib/loyalty/orders'
 import { sweepPendingMetaPurchases } from '@/lib/tracking/order-meta-purchase'
+import type { AccelPayJson } from '@/lib/shop/accelpay-json'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -29,7 +30,7 @@ export async function GET(request: NextRequest) {
   )
   const startTime = Math.floor(Date.now() / 1000) - lookbackHours * 3600
 
-  let sales: any[]
+  let sales: AccelPayJson[]
   try {
     sales = await fetchRecentSales({ startTime, saleStatus: 'complete', limit: 150 })
   } catch (err) {
