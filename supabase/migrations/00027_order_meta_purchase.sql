@@ -11,8 +11,18 @@ ALTER TABLE loyalty_order_attributions
 
 -- Claim flag so the Purchase is sent exactly once, whichever path (client
 -- attribution, order webhook, reconcile cron) gets there first.
-ALTER TABLE loyalty_orders
-  ADD COLUMN IF NOT EXISTS meta_purchase_sent_at TIMESTAMPTZ;
-
 -- Orders before this migration were already reported (or predate CAPI).
-UPDATE loyalty_orders SET meta_purchase_sent_at = created_at WHERE meta_purchase_sent_at IS NULL;
+-- Replay guard (added 2026-12): the backfill runs only when the column is
+-- being added. Run again later, it would mark every purchase not yet sent to
+-- Meta as sent, and those would never be sent.
+DO $guard$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+     WHERE table_schema = 'public' AND table_name = 'loyalty_orders' AND column_name = 'meta_purchase_sent_at'
+  ) THEN
+    ALTER TABLE loyalty_orders ADD COLUMN meta_purchase_sent_at TIMESTAMPTZ;
+    UPDATE loyalty_orders SET meta_purchase_sent_at = created_at;
+  END IF;
+END
+$guard$;

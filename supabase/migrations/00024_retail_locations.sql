@@ -36,11 +36,15 @@ CREATE TRIGGER retail_locations_updated_at
   BEFORE UPDATE ON retail_locations
   FOR EACH ROW EXECUTE FUNCTION update_updated_at();
 
+-- Replay guard (added 2026-12): each store is added only if it is not there
+-- already, so running this again cannot list a store twice.
 INSERT INTO retail_locations (
   name, chain, location_type,
   address_line1, city, state, postal_code,
   latitude, longitude, published
-) VALUES
+)
+SELECT v.*
+FROM (VALUES
   (
     'Total Wine & More',
     'Total Wine & More',
@@ -88,4 +92,9 @@ INSERT INTO retail_locations (
     27.3899574,
     -82.4538927,
     true
-  );
+  )
+) AS v(name, chain, location_type, address_line1, city, state, postal_code, latitude, longitude, published)
+WHERE NOT EXISTS (
+  SELECT 1 FROM retail_locations r
+   WHERE r.name = v.name AND r.address_line1 = v.address_line1 AND r.postal_code = v.postal_code
+);
