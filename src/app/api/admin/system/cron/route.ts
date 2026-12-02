@@ -29,7 +29,17 @@ const HANDLERS: Record<string, () => Promise<RouteModule>> = {
  */
 function isSameOrigin(request: NextRequest): boolean {
   const origin = request.headers.get('origin')
-  if (!origin || origin !== request.nextUrl.origin) return false
+  if (!origin) return false
+  let originHost: string
+  try {
+    originHost = new URL(origin).host
+  } catch {
+    return false
+  }
+  // The host the browser addressed. Next's own idea of its origin can differ
+  // behind a proxy or a bind address, so the request's Host headers decide.
+  const hosts = [request.headers.get('x-forwarded-host'), request.headers.get('host'), request.nextUrl.host].filter(Boolean)
+  if (!hosts.includes(originHost)) return false
   const site = request.headers.get('sec-fetch-site')
   return !site || site === 'same-origin'
 }

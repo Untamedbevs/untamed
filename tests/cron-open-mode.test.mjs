@@ -181,11 +181,16 @@ test('"Run now" only accepts a request from the admin page itself', () => quiet(
   assert.equal((await press(JOB, {})).status, 403, 'no Origin')
   assert.equal((await press(JOB, { origin: 'https://evil.example' })).status, 403, 'another site')
   assert.equal((await press(JOB, { origin: 'https://site.test', 'sec-fetch-site': 'cross-site' })).status, 403)
+  assert.equal((await press(JOB, { origin: 'not a url' })).status, 403)
+  assert.equal((await press(JOB, { origin: 'https://evil.example', host: 'site.test' })).status, 403)
   assert.deepEqual(db.tables.cron_runs, [])
 })))
 
 test('"Run now" runs the job\'s own handler, records it, and the system page shows the last run', () => quiet(() => withEnv({ NODE_ENV: 'production', CRON_SECRET: SECRET, LINK_SIGNING_SECRET: 'x' }, async () => {
   const db = staffSetup('super_admin')
+  // Behind a proxy or a bind address Next may see itself under another host name: the Host header decides.
+  const proxied = await runNow.POST(new NextRequest('https://internal.local/api/admin/system/cron', { method: 'POST', headers: { 'content-type': 'application/json', origin: 'https://untamedbeverages.com', host: 'untamedbeverages.com', 'sec-fetch-site': 'same-origin' }, body: JSON.stringify({ job: 'cron/not-a-job' }) }))
+  assert.equal(proxied.status, 400, 'got past the origin check')
   assert.equal((await press('cron/not-a-job')).status, 400)
   const response = await press(JOB)
   assert.equal(response.status, 200)
