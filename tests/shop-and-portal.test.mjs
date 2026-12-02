@@ -78,6 +78,42 @@ test('R8, R9: Pick Your Four keeps main\'s wording, and the cart link claims not
 // Signing out
 // ---------------------------------------------------------------------------
 
+/** A browser's cookie jar and storage, as document.cookie and localStorage see them. */
+function fakeBrowser(cookies, stored = {}) {
+  const jar = new Map(Object.entries(cookies))
+  const items = new Map(Object.entries(stored))
+  return {
+    jar,
+    items,
+    document: {
+      get cookie() { return [...jar].map(([k, v]) => `${k}=${v}`).join('; ') },
+      set cookie(value) {
+        const [pair, ...attrs] = value.split(';')
+        const name = pair.split('=')[0].trim()
+        if (attrs.some((a) => /max-age=0/i.test(a.trim()))) jar.delete(name)
+        else jar.set(name, pair.slice(pair.indexOf('=') + 1))
+      },
+    },
+    storage: { get length() { return items.size }, key: (i) => [...items.keys()][i] ?? null, removeItem: (k) => items.delete(k) },
+  }
+}
+
+test('R14: when the sign-in service is down, Sign Out still removes the session from this browser', async () => {
+  const browser = fakeBrowser(
+    { 'sb-abcd-auth-token.0': 'part1', 'sb-abcd-auth-token.1': 'part2', 'sb-abcd-auth-token-code-verifier': 'v', 'age-verified': 'true', _ga: 'x' },
+    { 'sb-abcd-auth-token': '{}', 'untamed-cart': '[]' }
+  )
+  // supabase-js answers a 503 with an error and keeps the session, even for a local sign-out.
+  const down = { auth: { signOut: async () => ({ error: { status: 503, message: 'upstream unavailable' } }) } }
+  await signOutOfThisDevice(down, browser)
+  assert.deepEqual([...browser.jar.keys()].sort(), ['_ga', 'age-verified'], 'every session cookie is gone; nothing else is touched')
+  assert.deepEqual([...browser.items.keys()], ['untamed-cart'])
+
+  const fine = fakeBrowser({ 'sb-abcd-auth-token': 'x' })
+  await signOutOfThisDevice({ auth: { signOut: async () => ({ error: null }) } }, fine)
+  assert.ok(fine.jar.has('sb-abcd-auth-token'), 'a normal sign-out is left to supabase-js')
+})
+
 test('sign-out still clears this device when the sign-in service cannot be reached', async () => {
   const calls = []
   const offline = { auth: { signOut: async (options) => { calls.push(options?.scope ?? 'global'); if (!options) throw new TypeError('Failed to fetch') } } }
