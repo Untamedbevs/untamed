@@ -34,7 +34,9 @@ function isTimeout(err: unknown): boolean {
  * Fetch recent sales for the brand. `startTime`/`endTime` are UTC unix seconds.
  * Returns the raw sale records (shape per AccelPay; pass each through
  * parseAccelPaySale before crediting). A request that takes longer than
- * `timeoutMs` (REQUEST_TIMEOUT_MS) is given up and throws.
+ * `timeoutMs` (REQUEST_TIMEOUT_MS) is given up and throws. With `strict`, an
+ * answer that is not JSON, or not one of the known shapes, throws too instead
+ * of reading as "no sales" (the hourly reconcile keeps the old reading).
  */
 export async function fetchRecentSales(opts: {
   startTime?: number
@@ -42,6 +44,7 @@ export async function fetchRecentSales(opts: {
   saleStatus?: string
   limit?: number
   timeoutMs?: number
+  strict?: boolean
 } = {}): Promise<AccelPayJson[]> {
   const token = process.env.ACCELPAY_API_TOKEN
   if (!token) throw new Error('ACCELPAY_API_TOKEN is not set')
@@ -80,12 +83,14 @@ export async function fetchRecentSales(opts: {
   } catch (err) {
     // A body cut off by the time limit is a failure, never "no sales".
     if (isTimeout(err)) throw timedOut()
+    if (opts.strict) throw new Error('AccelPay sales fetch returned something that is not JSON')
   }
   // Be liberal about the envelope: array, {sales}, {data}, or {results}.
   if (Array.isArray(data)) return data
   if (Array.isArray(data?.sales)) return data.sales
   if (Array.isArray(data?.data)) return data.data
   if (Array.isArray(data?.results)) return data.results
+  if (opts.strict) throw new Error('AccelPay sales fetch returned an unknown shape')
   return []
 }
 
@@ -113,7 +118,7 @@ export interface SalesWindow {
  * error once it passes, and shortens each request's time limit to fit.
  */
 export async function fetchSalesInWindow(
-  opts: { startTime: number; endTime: number; saleStatus?: string; maxRequests?: number; deadline?: number },
+  opts: { startTime: number; endTime: number; saleStatus?: string; maxRequests?: number; deadline?: number; strict?: boolean },
   fetchPage: typeof fetchRecentSales = fetchRecentSales
 ): Promise<SalesWindow> {
   const seen = new Map<string, AccelPayJson>()
@@ -134,6 +139,7 @@ export async function fetchSalesInWindow(
       saleStatus: opts.saleStatus,
       limit: SALES_PAGE_LIMIT,
       ...(left !== undefined ? { timeoutMs: Math.min(left, REQUEST_TIMEOUT_MS) } : {}),
+      ...(opts.strict ? { strict: true } : {}),
     })
     const full = page.length >= SALES_PAGE_LIMIT
     if (!full || endTime - startTime <= MIN_WINDOW_SECONDS || depth >= MAX_SPLIT_DEPTH) {

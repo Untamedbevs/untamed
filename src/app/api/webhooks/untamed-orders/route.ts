@@ -48,7 +48,10 @@ export async function POST(request: NextRequest) {
   const admin = createAdminClient()
   // An unauthenticated delivery is kept apart, so nothing that reads stored
   // deliveries later (migration 00043's backfill, a replay) takes it as AccelPay's.
-  await captureWebhookEvent(admin, unverified ? 'untamed-orders:unverified' : 'untamed-orders', body)
+  const stored = await captureWebhookEvent(admin, unverified ? 'untamed-orders:unverified' : 'untamed-orders', body)
+  // Unauthenticated, nothing but the stored copy is kept (it may not be
+  // credited now): without it, ask AccelPay to send it again.
+  if (unverified && !stored) return NextResponse.json({ error: 'Try again later' }, { status: 503 })
 
   let sale = parseAccelPaySale(body)
   if (!sale) {

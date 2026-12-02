@@ -71,9 +71,11 @@ export async function lookUpSale(
   const deadline = Date.now() + LOOKUP_BUDGET_MS
   try {
     for (const [startTime, endTime] of windows) {
-      const { sales } = await fetchWindow({ startTime, endTime, maxRequests: MAX_REQUESTS_PER_WINDOW, deadline })
+      const { sales, truncated } = await fetchWindow({ startTime, endTime, maxRequests: MAX_REQUESTS_PER_WINDOW, deadline, strict: true })
       const match = sales.find((sale) => sameId(sale?.id, saleId))
       if (match) return { state: 'found', sale: match }
+      // Not every sale in this window was read: that is not a confirmed miss.
+      if (truncated) return { state: 'error', message: 'AccelPay could not be read in full for this window' }
     }
     return { state: 'not_found' }
   } catch (err) {

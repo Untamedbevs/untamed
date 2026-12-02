@@ -61,6 +61,9 @@ export async function POST(request: NextRequest) {
     unverified ? 'untamed-order-fulfillment:unverified' : 'untamed-order-fulfillment',
     body
   )
+  // Unauthenticated, nothing but the stored copy is kept (a shipment is not
+  // applied, a sale may not be credited now): without it, ask for it again.
+  if (unverified && !stored) return NextResponse.json({ error: 'Try again later' }, { status: 503 })
 
   if (isShipmentEvent(body)) {
     if (unverified) return holdUnverifiedShipment(SCOPE)

@@ -228,3 +228,62 @@ test('R2: one lookup makes a bounded number of requests to AccelPay, however ful
   const late = await fetchSalesInWindow({ startTime: 0, endTime: 10, deadline: Date.now() - 1 }, async () => full).catch((err) => err)
   assert.match(String(late), /ran out of time/)
 }))
+
+// ---------------------------------------------------------------------------
+// Final check, item 2: a delivery is acknowledged only when it is safe to.
+// ---------------------------------------------------------------------------
+
+/** AccelPay answering every request with this raw body. */
+async function withAccelPayBody(body, fn) {
+  const real = globalThis.fetch
+  const asked = []
+  globalThis.fetch = async (url) => {
+    asked.push(String(url))
+    return new Response(body, { status: 200, headers: { 'content-type': 'text/html' } })
+  }
+  try { return await fn(asked) } finally { globalThis.fetch = real }
+}
+
+test('final check 2: a read that could not see every sale is "try again" (503), never "not found" (200)', () => unsigned({ ACCELPAY_API_TOKEN: 'api-token' }, async () => {
+  const db = setup([structuredClone(MEMBER)])
+  // Every window comes back full of other sales: the lookup stops at its request cap without seeing them all.
+  const others = Array.from({ length: SALES_PAGE_LIMIT }, (_, i) => sale(500000 + i))
+  await withAccelPay(others, async () => {
+    assert.equal((await deliver(ordersWebhook, sale(4242))).status, 503)
+  })
+  assert.deepEqual(db.tables.loyalty_orders, [])
+  assert.equal(db.tables.webhook_events.length, 1, 'kept')
+}))
+
+test('final check 2: an AccelPay answer that is not JSON, or not a list of sales, is "try again" (503)', () => unsigned({ ACCELPAY_API_TOKEN: 'api-token' }, async () => {
+  for (const body of ['<html>maintenance</html>', JSON.stringify({ message: 'unexpected shape' })]) {
+    const db = setup([structuredClone(MEMBER)])
+    await withAccelPayBody(body, async (asked) => {
+      assert.equal((await deliver(ordersWebhook, sale(4242))).status, 503, body)
+      assert.ok(asked.length >= 1)
+    })
+    assert.deepEqual(db.tables.loyalty_orders, [])
+  }
+  // The hourly reconcile reads AccelPay as it always has.
+  const { fetchRecentSales: plain } = await import('@/lib/shop/accelpay-api')
+  await withAccelPayBody(JSON.stringify({ message: 'unexpected shape' }), async () => {
+    assert.deepEqual(await plain({ startTime: 1, endTime: 2 }), [])
+  })
+}))
+
+test('final check 2: an unauthenticated delivery that could not be stored is never acknowledged', () => {
+  const failStoring = (db) => db.hooks.after.push(({ table, op, result }) => {
+    if (table === 'webhook_events' && op === 'insert') Object.assign(result, { data: null, error: { code: '08006', message: 'connection lost' } })
+  })
+  const shipment = { id: 77, saleId: 9242, status: 'delivered', cancelled: false, carrier: 'ups', trackingNumber: '1Z', createdAt: NOW, updatedAt: NOW, history: [], listings: [], trackingUpdates: [] }
+  return unsigned({ ACCELPAY_API_TOKEN: undefined }, async () => {
+    for (const [route, body] of [[fulfillment, shipment], [ordersWebhook, sale(4242)]]) {
+      const db = setup([structuredClone(MEMBER)])
+      failStoring(db)
+      await withAccelPay([], async () => {
+        assert.equal((await deliver(route, body)).status, 503, 'AccelPay is asked to send it again')
+      })
+      assert.deepEqual(db.tables.loyalty_orders, [])
+    }
+  })
+})
