@@ -1,8 +1,52 @@
 import type { NextConfig } from 'next'
 
+/**
+ * Sent with every response.
+ *
+ * - No other site may show ours inside a frame (stops "clickjacking" of the
+ *   admin and member pages). Our own pages may still frame each other.
+ * - Browsers must not guess file types.
+ * - Other sites learn only our domain when a visitor follows a link out, never
+ *   the page address (some of ours carry one-time tokens).
+ *
+ * A full Content-Security-Policy is not set here: it needs an allow-list for
+ * the AccelPay cart, Google Tag Manager and Meta, and should be introduced in
+ * report-only mode first (see docs/operations.md, follow-ups).
+ */
+const SECURITY_HEADERS = [
+  { key: 'Content-Security-Policy', value: "frame-ancestors 'self'" },
+  { key: 'X-Frame-Options', value: 'SAMEORIGIN' },
+  { key: 'X-Content-Type-Options', value: 'nosniff' },
+  { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
+]
+
+/** Areas that must never appear in search results, whatever a page says about itself. */
+const NOINDEX_SOURCES = [
+  '/admin/:path*',
+  '/portal/:path*',
+  '/api/:path*',
+  '/pitch/:path*',
+  '/briefing/:path*',
+  '/email/:path*',
+  '/unsubscribe',
+  '/present/:path*',
+  '/referral-hq/:path*',
+  '/design-system/:path*',
+  '/lp/:path*',
+]
+
 const nextConfig: NextConfig = {
   images: {
     unoptimized: true,
+  },
+  async headers() {
+    return [
+      { source: '/:path*', headers: SECURITY_HEADERS },
+      ...NOINDEX_SOURCES.map((source) => ({
+        source,
+        headers: [{ key: 'X-Robots-Tag', value: 'noindex, nofollow' }],
+      })),
+    ]
   },
   async redirects() {
     return [

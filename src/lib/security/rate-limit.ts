@@ -149,4 +149,7 @@ export const RATE_LIMITS = {
    * loads; only the "closest to you" ordering is skipped.
    */
   locationSearchPerIp: { bucket: 'locator-search:ip', limit: 30, windowSeconds: 10 * 60 },
+  /** "A page crashed in my browser" reports: per visitor, and for the whole site per day. */
+  clientErrorPerIp: { bucket: 'client-error:ip', limit: 10, windowSeconds: HOUR },
+  clientErrorAlertsPerDay: { bucket: 'client-error:all', limit: 50, windowSeconds: DAY },
 } satisfies Record<string, RateLimit>
