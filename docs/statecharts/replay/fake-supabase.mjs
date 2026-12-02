@@ -112,6 +112,11 @@ class Query {
         return (r) => re.test(String(r[column] ?? ''))
       }
       if (op === 'eq') return (r) => String(r[column] ?? '') === unquote(value)
+      if (op === 'is' && value === 'null') return (r) => (r[column] ?? null) === null
+      if (op === 'lt') return (r) => r[column] != null && r[column] < unquote(value)
+      if (op === 'lte') return (r) => r[column] != null && r[column] <= unquote(value)
+      if (op === 'gt') return (r) => r[column] != null && r[column] > unquote(value)
+      if (op === 'gte') return (r) => r[column] != null && r[column] >= unquote(value)
       throw new Error(`fake db: unsupported or() condition ${part}`)
     })
     this.filters.push((r) => tests.some((t) => t(r)))

@@ -11,6 +11,8 @@ export const world = {
   emailFailure: null,
   metaEvents: [],
   metaConfigured: false,
+  metaFailure: null,
+  metaResult: null,
   s3: [],
   s3Failure: null,
   s3Result: null,
@@ -28,6 +30,8 @@ export function resetWorld({ tables = {}, unique = {}, user = null } = {}) {
   world.emailFailure = null
   world.metaEvents = []
   world.metaConfigured = false
+  world.metaFailure = null
+  world.metaResult = null
   world.s3 = []
   world.s3Failure = null
   world.s3Result = null
