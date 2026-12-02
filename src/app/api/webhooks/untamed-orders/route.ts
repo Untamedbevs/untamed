@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { creditOnlineOrder, parseAccelPaySale } from '@/lib/loyalty/orders'
 import { captureWebhookEvent } from '@/lib/shop/webhook-capture'
-import { isAccelPayWebhookAuthorized } from '@/lib/shop/webhook-auth'
+import { accelPayWebhookTrust } from '@/lib/shop/webhook-auth'
+import { confirmWithAccelPay, unverifiedDeliveryAllowed } from '@/lib/shop/unverified-delivery'
 import { sendOrderPurchaseToMeta } from '@/lib/tracking/order-meta-purchase'
 import { reportError } from '@/lib/ops/alerts'
 
@@ -18,10 +19,22 @@ export const runtime = 'nodejs'
  *
  * On each order we record the sale (idempotent) and either credit the matching
  * loyalty member immediately or hold a pending credit until they sign up.
+ *
+ * If ACCELPAY_WEBHOOK_SECRET is not set in production the delivery cannot be
+ * authenticated. It is still accepted, but nothing in it is believed: the sale
+ * it names is looked up at AccelPay and only AccelPay's own record is
+ * credited (lib/shop/unverified-delivery.ts). A forged post cannot mint points.
  */
+const SCOPE = 'webhooks/untamed-orders'
+
 export async function POST(request: NextRequest) {
-  if (!isAccelPayWebhookAuthorized(request, 'webhooks/untamed-orders')) {
+  const trust = accelPayWebhookTrust(request)
+  if (trust === 'denied') {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  }
+  const unverified = trust === 'unverified'
+  if (unverified && !(await unverifiedDeliveryAllowed(request))) {
+    return NextResponse.json({ error: 'Too many requests' }, { status: 429 })
   }
 
   let body: unknown
@@ -34,7 +47,7 @@ export async function POST(request: NextRequest) {
   const admin = createAdminClient()
   await captureWebhookEvent(admin, 'untamed-orders', body)
 
-  const sale = parseAccelPaySale(body)
+  let sale = parseAccelPaySale(body)
   if (!sale) {
     // Unparseable (e.g. an AccelPay test ping). Ack with 200 so it isn't retried
     // forever, but log the raw body so we can adapt the parser if shapes change.
@@ -42,16 +55,24 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ ok: true, ignored: true })
   }
 
+  if (unverified) {
+    // From here on `sale` is AccelPay's record of the sale, not the post's.
+    const confirmed = await confirmWithAccelPay(SCOPE, sale)
+    if (!confirmed.confirmed) return confirmed.response
+    sale = confirmed.sale
+  }
+
   try {
     const result = await creditOnlineOrder(admin, sale)
     // Sends only if the browser `bc-sale` context has already landed; otherwise
     // the attribute-order endpoint (or the reconcile cron sweep) sends it.
     await sendOrderPurchaseToMeta(admin, sale.saleId, { requireBrowserContext: true })
-    return NextResponse.json({ ok: true, result: result.status })
+    // An unauthenticated caller learns only that the delivery was received.
+    return NextResponse.json(unverified ? { ok: true } : { ok: true, result: result.status })
   } catch (err) {
     // The delivery is stored in webhook_events; a 500 asks AccelPay to retry,
     // and the hourly reconcile picks the sale up if it doesn't.
-    await reportError('webhooks/untamed-orders', err, { saleId: sale.saleId })
+    await reportError(SCOPE, err, { saleId: sale.saleId })
     return NextResponse.json({ error: 'Processing failed' }, { status: 500 })
   }
 }

@@ -1,11 +1,13 @@
-// Blocker 3: on a deployed build, an endpoint whose secret is not configured refuses every request.
+// Blocker 3, as revised: a configured secret is always required. With the secret unset on a deployed
+// build, scheduled jobs run only when due (tests/cron-open-mode.test.mjs) and AccelPay deliveries are
+// believed only after AccelPay confirms the sale (tests/webhook-unverified.test.mjs).
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { resetWorld, withEnv, world, jsonRequest } from './world.mjs'
 
 const { checkSharedSecret, secretsMatch } = await import('@/lib/auth/shared-secret')
-const { isCronAuthorized } = await import('@/lib/auth/cron-auth')
-const { isAccelPayWebhookAuthorized } = await import('@/lib/shop/webhook-auth')
+const { isCronAuthorized, cronAccess } = await import('@/lib/auth/cron-auth')
+const { isAccelPayWebhookAuthorized, accelPayWebhookTrust } = await import('@/lib/shop/webhook-auth')
 const { authorizeOps } = await import('@/lib/ops/auth')
 
 const quiet = async (fn) => {
@@ -38,47 +40,56 @@ test('a missing secret refuses on a deployed build and allows only in developmen
   })
 })
 
-test('cron routes: unset secret is refused in production, and only the exact bearer passes when set', async () => {
+test('cron calls: a configured secret is required exactly; unset, production is open mode and development is allowed', async () => {
   await quiet(async () => {
     await withEnv({ NODE_ENV: 'production', CRON_SECRET: undefined }, () => {
-      assert.equal(isCronAuthorized(cronRequest(), 'cron'), false)
-      assert.equal(isCronAuthorized(cronRequest('Bearer '), 'cron'), false)
-      assert.equal(isCronAuthorized(cronRequest('Bearer undefined'), 'cron'), false)
+      for (const auth of [undefined, 'Bearer ', 'Bearer undefined', 'Bearer anything']) {
+        assert.equal(cronAccess(cronRequest(auth)), 'open', String(auth))
+        assert.equal(isCronAuthorized(cronRequest(auth)), false, 'open mode is never "authorized"')
+      }
     })
     await withEnv({ NODE_ENV: 'production', CRON_SECRET: 'cron-secret-value' }, () => {
-      assert.equal(isCronAuthorized(cronRequest('Bearer cron-secret-value'), 'cron'), true)
-      assert.equal(isCronAuthorized(cronRequest('Bearer cron-secret-valuE'), 'cron'), false)
-      assert.equal(isCronAuthorized(cronRequest('cron-secret-value'), 'cron'), false, 'the Bearer prefix is required')
-      assert.equal(isCronAuthorized(cronRequest(), 'cron'), false)
+      assert.equal(cronAccess(cronRequest('Bearer cron-secret-value')), 'secret')
+      assert.equal(isCronAuthorized(cronRequest('Bearer cron-secret-value')), true)
+      for (const auth of ['Bearer cron-secret-valuE', 'cron-secret-value', undefined]) {
+        assert.equal(cronAccess(cronRequest(auth)), 'denied', String(auth))
+      }
+    })
+    await withEnv({ NODE_ENV: 'development', CRON_SECRET: undefined }, () => {
+      assert.equal(cronAccess(cronRequest()), 'local')
     })
   })
 })
 
-test('AccelPay webhooks: unset secret is refused in production; token, header or bearer pass when set', async () => {
+test('AccelPay deliveries: a configured secret is required exactly; unset, production deliveries are unverified', async () => {
   const url = 'https://site.test/api/webhooks/untamed-orders'
   await quiet(async () => {
     await withEnv({ NODE_ENV: 'production', ACCELPAY_WEBHOOK_SECRET: undefined }, () => {
-      assert.equal(isAccelPayWebhookAuthorized(new Request(url), 'wh'), false)
-      assert.equal(isAccelPayWebhookAuthorized(new Request(`${url}?token=anything`), 'wh'), false)
+      assert.equal(accelPayWebhookTrust(new Request(url)), 'unverified')
+      assert.equal(accelPayWebhookTrust(new Request(`${url}?token=anything`)), 'unverified', 'a token means nothing without a secret to compare it to')
+      assert.equal(isAccelPayWebhookAuthorized(new Request(url)), false)
     })
     await withEnv({ NODE_ENV: 'production', ACCELPAY_WEBHOOK_SECRET: 'hook-secret' }, () => {
-      assert.equal(isAccelPayWebhookAuthorized(new Request(`${url}?token=hook-secret`), 'wh'), true)
-      assert.equal(isAccelPayWebhookAuthorized(new Request(url, { headers: { 'x-webhook-token': 'hook-secret' } }), 'wh'), true)
-      assert.equal(isAccelPayWebhookAuthorized(new Request(url, { headers: { authorization: 'Bearer hook-secret' } }), 'wh'), true)
-      assert.equal(isAccelPayWebhookAuthorized(new Request(`${url}?token=wrong`), 'wh'), false)
-      assert.equal(isAccelPayWebhookAuthorized(new Request(url), 'wh'), false)
+      assert.equal(accelPayWebhookTrust(new Request(`${url}?token=hook-secret`)), 'verified')
+      assert.equal(accelPayWebhookTrust(new Request(url, { headers: { 'x-webhook-token': 'hook-secret' } })), 'verified')
+      assert.equal(accelPayWebhookTrust(new Request(url, { headers: { authorization: 'Bearer hook-secret' } })), 'verified')
+      assert.equal(accelPayWebhookTrust(new Request(`${url}?token=wrong`)), 'denied')
+      assert.equal(accelPayWebhookTrust(new Request(url)), 'denied')
+    })
+    await withEnv({ NODE_ENV: 'development', ACCELPAY_WEBHOOK_SECRET: undefined }, () => {
+      assert.equal(accelPayWebhookTrust(new Request(url)), 'verified')
     })
   })
 })
 
-test('a forged order posted to a production webhook with no secret writes nothing', async () => {
+test('with the secret set, a delivery without it is refused and writes nothing', async () => {
   const forged = { id: 999001, status: 'processing', buyerDetail: { email: 'attacker@example.com', name: 'A' }, saleListings: [{ quantity: 1, price: 5000 }] }
   for (const route of ['untamed-orders', 'untamed-order-fulfillment']) {
     const { POST } = await import(`@/app/api/webhooks/${route}/route`)
     const db = resetWorld({ tables: { loyalty_orders: [], loyalty_members: [], webhook_events: [], loyalty_transactions: [] } })
     const response = await quiet(() =>
-      withEnv({ NODE_ENV: 'production', ACCELPAY_WEBHOOK_SECRET: undefined }, () =>
-        POST(jsonRequest(`https://site.test/api/webhooks/${route}`, { body: forged }))
+      withEnv({ NODE_ENV: 'production', ACCELPAY_WEBHOOK_SECRET: 'hook-secret' }, () =>
+        POST(jsonRequest(`https://site.test/api/webhooks/${route}?token=wrong`, { body: forged }))
       )
     )
     assert.equal(response.status, 401, route)

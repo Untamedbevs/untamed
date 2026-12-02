@@ -16,6 +16,8 @@ export interface CronHealth extends CronJob {
   lastFailed: string | null
   lastError: string | null
   lastDurationMs: number | null
+  /** Whether the latest run succeeded (null while it is still running or if none). */
+  lastOk: boolean | null
   /** 'ok', 'failing' (the latest run failed), 'stale' (no success within staleAfterMinutes) or 'never' (no run recorded). */
   state: 'ok' | 'failing' | 'stale' | 'never'
 }
@@ -93,6 +95,7 @@ async function cronHealth(admin: SupabaseClient, now: number): Promise<{ crons: 
       lastFailed: lastFailure?.started_at ?? null,
       lastError: lastFailure?.error ?? null,
       lastDurationMs: lastSuccess?.duration_ms ?? null,
+      lastOk: latest ? latest.ok : null,
       state,
     }
   })
@@ -133,8 +136,17 @@ export function configIssues(env: NodeJS.ProcessEnv = process.env): ConfigIssue[
   const critical = (message: string) => issues.push({ severity: 'critical', message })
   const warning = (message: string) => issues.push({ severity: 'warning', message })
 
-  if (!has('CRON_SECRET')) critical('CRON_SECRET is not set: every scheduled job is refused.')
-  if (!has('ACCELPAY_WEBHOOK_SECRET')) critical('ACCELPAY_WEBHOOK_SECRET is not set: order and shipment webhooks are refused, so orders arrive only through the hourly reconcile.')
+  if (!has('CRON_SECRET')) {
+    warning('CRON_SECRET not set: jobs running in open mode. Anyone can call a scheduled job, but it only runs when due (its minimum interval is enforced in the database), so it cannot be made to run more often than scheduled. Set CRON_SECRET in Vercel to require Vercel Cron.')
+    if (!has('LINK_SIGNING_SECRET')) critical('Neither LINK_SIGNING_SECRET nor CRON_SECRET is set: email links (sign-up confirmation, unsubscribe, preferences) cannot be signed, so those emails fail.')
+  }
+  if (!has('ACCELPAY_WEBHOOK_SECRET')) {
+    if (has('ACCELPAY_API_TOKEN')) {
+      warning('ACCELPAY_WEBHOOK_SECRET is not set: order deliveries cannot be authenticated, so each one is confirmed with AccelPay before any points are credited, and shipment updates are stored but not applied (statuses come from the hourly reconcile).')
+    } else {
+      critical('ACCELPAY_WEBHOOK_SECRET and ACCELPAY_API_TOKEN are both unset: order deliveries can be neither authenticated nor confirmed, so they are stored for review and no points are credited.')
+    }
+  }
   if (!has('ACCELPAY_API_TOKEN')) warning('ACCELPAY_API_TOKEN is not set: the hourly order reconcile cannot run, so a missed webhook is a missed order.')
   if (!has('CE_OPS_SECRET')) warning('CE_OPS_SECRET is not set: /api/ops/health and /api/ops/snapshot answer 503.')
   if (!has('LINK_SIGNING_SECRET')) warning('LINK_SIGNING_SECRET is not set: email links are signed with CRON_SECRET, which then cannot be rotated without breaking links already sent.')

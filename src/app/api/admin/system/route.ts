@@ -26,7 +26,12 @@ export async function GET() {
       .limit(100),
   ])
 
-  return NextResponse.json({ report, alerts: alerts.error ? [] : alerts.data || [] })
+  return NextResponse.json({
+    report,
+    alerts: alerts.error ? [] : alerts.data || [],
+    // "Run now" is for the developer role only (POST /api/admin/system/cron checks it again).
+    canRunJobs: staff.role === 'super_admin',
+  })
 }
 
 const resolveSchema = z.object({ alertId: z.string().uuid(), resolved: z.boolean() })

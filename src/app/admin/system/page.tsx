@@ -13,6 +13,7 @@ interface CronHealth {
   lastFailed: string | null
   lastError: string | null
   lastDurationMs: number | null
+  lastOk: boolean | null
   state: 'ok' | 'failing' | 'stale' | 'never'
 }
 
@@ -49,6 +50,12 @@ interface SystemResponse {
     openAlerts: number
   }
   alerts: Alert[]
+  canRunJobs?: boolean
+}
+
+interface RunResult {
+  ok: boolean
+  message: string
 }
 
 const STATE_STYLE: Record<CronHealth['state'], { label: string; tone: string }> = {
@@ -76,6 +83,8 @@ export default function AdminSystemPage() {
   const [error, setError] = useState('')
   const [showResolved, setShowResolved] = useState(false)
   const [busyId, setBusyId] = useState<string | null>(null)
+  const [runningJob, setRunningJob] = useState<string | null>(null)
+  const [runResults, setRunResults] = useState<Record<string, RunResult>>({})
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -110,6 +119,27 @@ export default function AdminSystemPage() {
       setError(err instanceof Error ? err.message : 'Could not update the alert')
     } finally {
       setBusyId(null)
+    }
+  }
+
+  async function runNow(job: string) {
+    setRunningJob(job)
+    try {
+      const res = await fetch('/api/admin/system/cron', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ job }),
+      })
+      const body = await res.json().catch(() => ({}))
+      const message = res.ok
+        ? `${body.ok ? 'Finished' : `Failed (HTTP ${body.status})`} in ${Math.round((body.durationMs || 0) / 100) / 10} s`
+        : body.error || `Could not start (HTTP ${res.status})`
+      setRunResults((prev) => ({ ...prev, [job]: { ok: res.ok && body.ok, message } }))
+      await load()
+    } catch {
+      setRunResults((prev) => ({ ...prev, [job]: { ok: false, message: 'Could not reach the server' } }))
+    } finally {
+      setRunningJob(null)
     }
   }
 
@@ -209,8 +239,10 @@ export default function AdminSystemPage() {
                     <th className="px-4 py-2 font-medium">Job</th>
                     <th className="px-4 py-2 font-medium">Schedule</th>
                     <th className="px-4 py-2 font-medium">State</th>
+                    <th className="px-4 py-2 font-medium">Last run</th>
                     <th className="px-4 py-2 font-medium">Last success</th>
                     <th className="px-4 py-2 font-medium">Last failure</th>
+                    {data?.canRunJobs && <th className="px-4 py-2 font-medium" />}
                   </tr>
                 </thead>
                 <tbody>
@@ -221,10 +253,33 @@ export default function AdminSystemPage() {
                       <td className="px-4 py-2" style={{ color: STATE_STYLE[cron.state].tone }}>
                         {STATE_STYLE[cron.state].label}
                       </td>
+                      <td className="px-4 py-2 text-untamed-white-muted">
+                        {cron.lastStarted
+                          ? `${ago(cron.lastStarted)} · ${cron.lastOk === true ? 'succeeded' : cron.lastOk === false ? 'failed' : 'running or cut off'}`
+                          : 'never'}
+                      </td>
                       <td className="px-4 py-2 text-untamed-white-muted">{ago(cron.lastSucceeded)}</td>
                       <td className="px-4 py-2 text-untamed-white-muted" title={cron.lastError || undefined}>
                         {cron.lastFailed ? `${ago(cron.lastFailed)}${cron.lastError ? `: ${cron.lastError.slice(0, 80)}` : ''}` : 'none'}
                       </td>
+                      {data?.canRunJobs && (
+                        <td className="px-4 py-2 text-right">
+                          <button
+                            type="button"
+                            disabled={runningJob !== null}
+                            onClick={() => runNow(cron.job)}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-card-border px-2.5 py-1 text-xs text-white hover:bg-white/5 disabled:opacity-50"
+                          >
+                            {runningJob === cron.job && <Loader2 className="w-3 h-3 animate-spin" />}
+                            Run now
+                          </button>
+                          {runResults[cron.job] && (
+                            <p className={cn('mt-1 text-xs', runResults[cron.job].ok ? 'text-[#9CFF8A]' : 'text-[#FF8C2A]')}>
+                              {runResults[cron.job].message}
+                            </p>
+                          )}
+                        </td>
+                      )}
                     </tr>
                   ))}
                 </tbody>

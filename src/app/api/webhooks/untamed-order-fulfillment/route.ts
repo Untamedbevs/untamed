@@ -3,7 +3,8 @@ import { createAdminClient } from '@/lib/supabase/admin'
 import { creditOnlineOrder, parseAccelPaySale } from '@/lib/loyalty/orders'
 import { isShipmentEvent, parseShipmentEvent, recordShipment } from '@/lib/loyalty/order-status'
 import { captureWebhookEvent } from '@/lib/shop/webhook-capture'
-import { isAccelPayWebhookAuthorized } from '@/lib/shop/webhook-auth'
+import { accelPayWebhookTrust } from '@/lib/shop/webhook-auth'
+import { confirmWithAccelPay, holdUnverifiedShipment, unverifiedDeliveryAllowed } from '@/lib/shop/unverified-delivery'
 import { raiseOpsAlert, reportError } from '@/lib/ops/alerts'
 
 export const dynamic = 'force-dynamic'
@@ -28,10 +29,20 @@ const SCOPE = 'webhooks/untamed-order-fulfillment'
  * Every delivery is stored in webhook_events before anything else, and a
  * failure answers 500 so AccelPay retries. Idempotent: re-processing an event
  * is safe.
+ *
+ * If ACCELPAY_WEBHOOK_SECRET is not set in production the delivery cannot be
+ * authenticated. A shipment update is then stored and not applied (it could
+ * mark an order cancelled or delivered on anyone's say-so); a sale is
+ * confirmed with AccelPay before anything is credited.
  */
 export async function POST(request: NextRequest) {
-  if (!isAccelPayWebhookAuthorized(request, SCOPE)) {
+  const trust = accelPayWebhookTrust(request)
+  if (trust === 'denied') {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  }
+  const unverified = trust === 'unverified'
+  if (unverified && !(await unverifiedDeliveryAllowed(request))) {
+    return NextResponse.json({ error: 'Too many requests' }, { status: 429 })
   }
 
   let body: unknown
@@ -45,6 +56,7 @@ export async function POST(request: NextRequest) {
   const stored = await captureWebhookEvent(admin, 'untamed-order-fulfillment', body)
 
   if (isShipmentEvent(body)) {
+    if (unverified) return holdUnverifiedShipment(SCOPE)
     const shipment = parseShipmentEvent(body)
     if (!shipment) {
       // A shipment without its ids can't be matched. Never read it as a sale.
@@ -82,7 +94,7 @@ export async function POST(request: NextRequest) {
     }
   }
 
-  const sale = parseAccelPaySale(body)
+  let sale = parseAccelPaySale(body)
   if (!sale) {
     // Unparseable (e.g. an AccelPay test ping). Ack with 200 so it isn't retried
     // forever; the raw body is in webhook_events if the parser needs adapting.
@@ -90,11 +102,18 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ ok: true, ignored: true })
   }
 
+  if (unverified) {
+    // From here on `sale` is AccelPay's record of the sale, not the post's.
+    const confirmed = await confirmWithAccelPay(SCOPE, sale)
+    if (!confirmed.confirmed) return confirmed.response
+    sale = confirmed.sale
+  }
+
   try {
     // A sale-shaped payload: record and credit it if it is new, otherwise
     // refresh its status (creditOnlineOrder is idempotent and does both).
     const result = await creditOnlineOrder(admin, sale)
-    return NextResponse.json({ ok: true, result: result.status })
+    return NextResponse.json(unverified ? { ok: true } : { ok: true, result: result.status })
   } catch (err) {
     await reportError(SCOPE, err, { saleId: sale.saleId })
     return NextResponse.json({ error: 'Processing failed' }, { status: 500 })

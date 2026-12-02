@@ -1,28 +1,46 @@
-import { checkSharedSecret } from '@/lib/auth/shared-secret'
+import { isDeployedBuild, secretsMatch } from '@/lib/auth/shared-secret'
 
 /**
- * Authenticates an AccelPay webhook delivery.
+ * How far an AccelPay webhook delivery can be trusted.
  *
  * AccelPay does not sign deliveries, so each webhook is registered with the
  * shared secret in its URL (`?token=<ACCELPAY_WEBHOOK_SECRET>`); a header is
  * accepted too. The comparison is constant-time.
  *
- * On a deployed build with ACCELPAY_WEBHOOK_SECRET unset, every delivery is
- * refused. An unauthenticated order webhook lets anyone mint points (a forged
- * $50 order is worth 5,000) and fire Meta Purchase events.
+ *   verified    The secret is set and the delivery carries it. Its contents
+ *               are used as sent. (Also: no secret outside a deployed build,
+ *               so local development works.)
+ *   denied      The secret is set and the delivery does not carry it. Refused.
+ *   unverified  The secret is NOT set on a deployed build. The delivery might
+ *               be from anyone, so nothing in it is believed: it is stored,
+ *               and the receiver asks AccelPay itself what the sale is before
+ *               crediting anything (lib/shop/verify-sale.ts). A forged post
+ *               therefore cannot create points. Refusing outright would turn
+ *               real orders away whenever the secret is missing.
  *
- * DEPLOY ORDER. Shipping this to a production that has no secret yet would
- * turn real orders away, so do it in this order (docs/operations.md):
- *   1. Register both AccelPay webhooks with `?token=` (the token is ignored
- *      while the app has no secret, so nothing breaks).
- *   2. Set ACCELPAY_WEBHOOK_SECRET in Vercel to the same value.
- *   3. Deploy this code.
+ * Setting ACCELPAY_WEBHOOK_SECRET (and registering both webhooks with the
+ * same `?token=`) is still the right end state: it makes every delivery
+ * "verified" and lets shipment updates be applied. It is no longer something
+ * that has to be done before deploying.
  */
-export function isAccelPayWebhookAuthorized(request: Request, label: string): boolean {
+export type WebhookTrust = 'verified' | 'unverified' | 'denied'
+
+export function webhookSecretConfigured(env: NodeJS.ProcessEnv = process.env): boolean {
+  return Boolean(env.ACCELPAY_WEBHOOK_SECRET?.trim())
+}
+
+export function accelPayWebhookTrust(request: Request): WebhookTrust {
+  const expected = process.env.ACCELPAY_WEBHOOK_SECRET?.trim()
+  if (!expected) return isDeployedBuild() ? 'unverified' : 'verified'
   const provided =
     new URL(request.url).searchParams.get('token') ||
     request.headers.get('x-webhook-token') ||
     request.headers.get('authorization')?.replace(/^Bearer\s+/i, '') ||
     null
-  return checkSharedSecret(provided, 'ACCELPAY_WEBHOOK_SECRET', label).ok
+  return secretsMatch(provided, expected) ? 'verified' : 'denied'
+}
+
+/** True only for a delivery whose contents can be used as sent. */
+export function isAccelPayWebhookAuthorized(request: Request, _label?: string): boolean {
+  return accelPayWebhookTrust(request) === 'verified'
 }
