@@ -11,9 +11,9 @@ Each defaults to how the site behaved before the setting existed.
 | Variable | Default | When turned on |
 |---|---|---|
 | `REWARDS_ELIGIBILITY_ENFORCED` | off | Online orders earn points only when the ship-to state allows purchase points (`src/lib/rewards/state-rules.ts`) and the buyer is not a trade account; otherwise the order is saved with its points held, and staff can release them in Admin → Orders. In-store receipts can be approved for points only for members in an eligible state. Points already issued are never touched. |
-| `ORDERS_REVERSE_POINTS_ON_REFUND` | off | A cancelled or refunded order's points are taken back automatically (never below zero). Off, staff are alerted and can reverse them by hand in Admin → Orders. |
+| `ORDERS_REVERSE_POINTS_ON_REFUND` | off | A cancelled or refunded order's points are taken back automatically (never below zero); a reversal that fails is retried by the next delivery and the hourly reconcile. Off, staff are alerted and can reverse them by hand in Admin → Orders. Either way, an order that is cancelled before it was credited is never credited, and its hold cannot be released. |
 | `EMAIL_BLAST_REQUIRE_OPT_IN` | off | Blasts go only to contacts with a recorded marketing opt-in. Off, they go to everyone the audience matches, minus suppressed addresses. |
-| `EMAIL_BLAST_STREAM` | `transactional` | `marketing` sends blasts through Amazon SES with its daily cap, bounce and complaint handling. Needs SES configured. |
+| `EMAIL_BLAST_STREAM` | `transactional` | `marketing` sends blasts through Amazon SES, with its bounce and complaint handling. Needs SES configured. `EMAIL_MARKETING_DAILY_CAP` does not limit blasts (only automated flows); blasts stay within the Workspace budget below. |
 | `EMAIL_REQUIRE_POSTAL_ADDRESS` | off | Blasts are held until `EMAIL_POSTAL_ADDRESS` holds a full street address or registered PO box. Off, the footer carries "Parrish, FL 34219". |
 
 ## Who is told
@@ -36,7 +36,7 @@ is described in docs/operations.md.
 | Variable | Used for |
 |---|---|
 | `CRON_SECRET` | Vercel Cron's bearer token for scheduled jobs. Unset: open mode (a job runs only when due). |
-| `ACCELPAY_WEBHOOK_SECRET` | `?token=` on both AccelPay webhooks. Unset: deliveries are confirmed with AccelPay before crediting; shipment updates are not applied. |
+| `ACCELPAY_WEBHOOK_SECRET` | `?token=` on both AccelPay webhooks. Unset: deliveries are confirmed with AccelPay before crediting (stored under the source `<route>:unverified`); shipment updates are not applied. |
 | `LINK_SIGNING_SECRET` | Signs email links. Falls back to `CRON_SECRET`. With neither, a key derived from `SUPABASE_SERVICE_ROLE_KEY` signs them, so sign-up confirmation and unsubscribe emails still go out; links signed that way keep working after a secret is set, but stop working if the service role key is rotated. |
 | `LINK_SIGNING_SECRETS_PREVIOUS` | Old signing keys still accepted, comma-separated, so a rotation does not break links already sent. |
 | `IP_HASH_SECRET` | Keys the hashes of IP addresses. Falls back to `CRON_SECRET`. |

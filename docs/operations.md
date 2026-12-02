@@ -46,10 +46,15 @@ None of these block a deploy. Each one makes something stricter or quieter.
   3 runs per slot. If the guard cannot be asked, the call gets 503 and nothing
   runs. A caller learns only whether the job ran.
 * **AccelPay deliveries (`ACCELPAY_WEBHOOK_SECRET` unset).** Every delivery is
-  stored. Nothing in it is believed: the sale it names is looked up at
-  AccelPay with `ACCELPAY_API_TOKEN` and only AccelPay's own record is
-  credited. Shipment updates are stored and not applied. If the API token is
-  also missing, deliveries are stored for review and no points are credited.
+  stored, under the source `untamed-orders:unverified` or
+  `untamed-order-fulfillment:unverified` so nothing later mistakes it for an
+  authenticated one. Nothing in it is believed: the sale it names is looked
+  up at AccelPay with `ACCELPAY_API_TOKEN` and only AccelPay's own record is
+  credited. Lookups are capped (60 per 10 minutes for the site, 20 per
+  sending address, 3 requests and 20 seconds per lookup); a delivery that
+  cannot be looked up now is answered 503, so AccelPay sends it again.
+  Shipment updates are stored and not applied. If the API token is also
+  missing, deliveries are stored for review and no points are credited.
 * **Run now.** A super admin can run any job by hand from Admin → System. It
   needs no secret, neither checks nor uses up a schedule slot, and its start
   and outcome are written to the staff audit log and to the job's run record.
