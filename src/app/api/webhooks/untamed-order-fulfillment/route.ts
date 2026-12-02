@@ -83,15 +83,15 @@ export async function POST(request: NextRequest) {
       })
     } catch (err) {
       // PGRST202 / 42883: the database has no loyalty_record_shipment yet
-      // (migration 00043 not applied). The event is stored, and the migration
-      // rebuilds shipments from stored events, so acknowledge it.
+      // (migration 00043 not applied). The event is stored for staff (the
+      // migration does not import stored events), so acknowledge it.
       const code = (err as { code?: string }).code
       if (code === 'PGRST202' || code === '42883') {
         await raiseOpsAlert({
           kind: 'config',
           severity: 'critical',
           scope: SCOPE,
-          message: 'Shipment events cannot be processed: migration 00043 has not been applied. Events are being stored and will be picked up when it is.',
+          message: 'Shipment events cannot be processed: migration 00043 has not been applied. Events are being stored in webhook_events for staff, and are not applied.',
           dedupeKey: 'fulfillment:migration-00043-missing',
         })
         // Only safe to acknowledge when the stored copy exists; otherwise ask for a retry.

@@ -114,32 +114,14 @@ if (PGlite) {
     assert.equal((await orderRow(9004)).ship_state, null, 'a non-US province is not a US state')
   })
 
-  test('backfill: stored fulfillment events become shipments, newest event per shipment, matched by retailer sale', async () => {
-    const shipments = await all('SELECT accelpay_shipment_id, retailer_sale_id, status, order_id, tracking_number FROM loyalty_order_shipments ORDER BY accelpay_shipment_id')
-    assert.deepEqual(shipments.map((s) => Number(s.accelpay_shipment_id)), [7001, 7002, 7003, 7004, 7009])
-    const byId = Object.fromEntries(shipments.map((s) => [Number(s.accelpay_shipment_id), s]))
-    assert.equal(byId[7001].status, 'delivered', 'the newest event wins, whatever order they were stored in')
-    assert.equal(byId[7001].order_id, (await orderRow(9001)).id)
-    assert.equal(byId[7002].order_id, (await orderRow(9002)).id)
-    assert.equal(byId[7003].order_id, (await orderRow(9002)).id)
-    assert.equal(byId[7004].order_id, null, 'a shipment with no order is kept, unattached')
-    assert.equal(byId[7001].tracking_number, '1Z7001')
-  })
-
-  test('R4: the backfill applies no unauthenticated delivery, no stored cancellation, and no time after receipt', async () => {
-    const ids = (await all('SELECT accelpay_shipment_id FROM loyalty_order_shipments')).map((r) => Number(r.accelpay_shipment_id))
-    assert.equal(ids.includes(7006), false, 'an unverified delivery is never applied')
-    assert.equal(ids.includes(7007), false, 'a stored cancellation is left in webhook_events for staff')
-    assert.equal((await orderRow(9004)).fulfillment_status, null)
-    const future = await one('SELECT shipment_updated_at FROM loyalty_order_shipments WHERE accelpay_shipment_id = 7009')
-    assert.equal(new Date(future.shipment_updated_at).toISOString(), '2026-11-05T00:00:00.000Z')
-  })
-
-  test('backfill: each order gets a fulfillment status; "delivered" means every box arrived', async () => {
-    assert.equal((await orderRow(9001)).fulfillment_status, 'delivered')
-    assert.equal((await orderRow(9002)).fulfillment_status, 'in_transit', 'one of two boxes is still in transit')
-    assert.equal((await orderRow(9003)).fulfillment_status, null)
-    assert.ok((await orderRow(9001)).fulfillment_updated_at)
+  test('final check 4: no stored fulfillment event is imported, since where it came from cannot be proven', async () => {
+    assert.equal((await one('SELECT count(*)::int AS c FROM loyalty_order_shipments')).c, 0, 'no shipment from history')
+    for (const saleId of [9001, 9002, 9003, 9004]) {
+      const o = await orderRow(saleId)
+      assert.equal(o.fulfillment_status, null, `order ${saleId} keeps no status and no tracking link from history`)
+    }
+    // The raw events stay where staff can read them.
+    assert.equal((await one(`SELECT count(*)::int AS c FROM webhook_events WHERE source LIKE 'untamed-order-fulfillment%'`)).c, 11)
   })
 
   test('backfill: no points change', async () => {

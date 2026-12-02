@@ -24,11 +24,9 @@
 --    calls it automatically unless ORDERS_REVERSE_POINTS_ON_REFUND is on.
 --
 -- Backfill (bottom of the file): retailer sale ids and ship-to state from each
--- order's stored payload, and shipments from the stored webhook events. It
--- reads and derives; it never changes points, balances or the ledger. Stored
--- events may have been accepted without authentication, so the backfill never
--- applies a cancellation from them (those stay in webhook_events for staff)
--- nor a time later than the event was received.
+-- order's stored payload. It reads and derives; it never changes points,
+-- balances or the ledger. Shipments are not imported from the stored webhook
+-- events, whose origin cannot be proven (see the note there).
 --
 -- Safe to re-run: every statement is IF NOT EXISTS / CREATE OR REPLACE /
 -- guarded, and the backfill only fills what is still empty.
@@ -666,64 +664,14 @@ WHERE o.ship_state IS NULL
   AND upper(btrim(COALESCE(o.raw_payload->'shippingDetail'->>'province', ''))) ~ '^[A-Z]{2}$'
   AND upper(btrim(COALESCE(o.raw_payload->'shippingDetail'->>'country', 'US'))) IN ('US', 'USA');
 
--- Shipments, from the stored fulfillment webhook events: the newest event for
--- each shipment. Shipments already present are left as they are.
---
--- These events may have been accepted without authentication (before this
--- branch, a delivery was accepted unauthenticated while
--- ACCELPAY_WEBHOOK_SECRET was unset; deliveries the app now accepts that way
--- are stored under the source 'untamed-order-fulfillment:unverified' and are
--- not read here). So a shipment whose newest event is a cancellation is left
--- out, for staff to check, and an event's time is never taken as later than
--- when it was received, so a forged future time cannot make later real
--- updates look stale.
-INSERT INTO loyalty_order_shipments (
-  accelpay_shipment_id, retailer_sale_id, order_id, status, cancelled, carrier,
-  tracking_number, tracking_link, shipment_updated_at, raw_payload
-)
-SELECT
-  latest.accelpay_shipment_id, latest.retailer_sale_id, latest.order_id, latest.status, false,
-  latest.carrier, latest.tracking_number, latest.tracking_link, latest.shipment_updated_at, latest.payload
-FROM (
-  SELECT DISTINCT ON ((e.payload->>'id')::BIGINT)
-    (e.payload->>'id')::BIGINT AS accelpay_shipment_id,
-    (e.payload->>'saleId')::BIGINT AS retailer_sale_id,
-    (
-      SELECT o.id FROM loyalty_orders o
-      WHERE o.retailer_sale_ids @> ARRAY[(e.payload->>'saleId')::BIGINT]
-      ORDER BY o.created_at
-      LIMIT 1
-    ) AS order_id,
-    NULLIF(btrim(COALESCE(e.payload->>'status', '')), '') AS status,
-    (e.payload->>'cancelled') = 'true' AS cancelled,
-    NULLIF(btrim(COALESCE(e.payload->>'carrier', '')), '') AS carrier,
-    NULLIF(btrim(COALESCE(e.payload->>'trackingNumber', '')), '') AS tracking_number,
-    NULLIF(btrim(COALESCE(e.payload->>'trackingLink', '')), '') AS tracking_link,
-    CASE
-      WHEN loyalty_epoch_to_timestamptz(e.payload->>'updatedAt') > e.received_at THEN e.received_at
-      ELSE loyalty_epoch_to_timestamptz(e.payload->>'updatedAt')
-    END AS shipment_updated_at,
-    e.payload
-  FROM webhook_events e
-  WHERE e.source = 'untamed-order-fulfillment'
-    AND jsonb_typeof(e.payload) = 'object'
-    AND (e.payload->>'id') ~ '^[0-9]{1,18}$'
-    AND (e.payload->>'saleId') ~ '^[0-9]{1,18}$'
-    AND (
-      e.payload ? 'carrier'
-      OR e.payload ? 'trackingNumber'
-      OR jsonb_typeof(e.payload->'history') = 'array'
-    )
-  ORDER BY
-    (e.payload->>'id')::BIGINT,
-    CASE
-      WHEN loyalty_epoch_to_timestamptz(e.payload->>'updatedAt') > e.received_at THEN e.received_at
-      ELSE loyalty_epoch_to_timestamptz(e.payload->>'updatedAt')
-    END DESC NULLS LAST,
-    e.received_at DESC
-) latest
-WHERE latest.cancelled IS NOT TRUE
-ON CONFLICT (accelpay_shipment_id) DO NOTHING;
+-- Shipments are NOT imported from the stored fulfillment webhook events.
+-- Before this branch a delivery was accepted unauthenticated while
+-- ACCELPAY_WEBHOOK_SECRET was unset, and those deliveries are stored under the
+-- same source as genuine ones, so where any stored event came from cannot be
+-- proven. Importing them could set an order's fulfillment status or show a
+-- tracking link nobody verified. Shipments start with the first authenticated
+-- delivery after this migration; staff can still read the stored events
+-- (webhook_events, admins only).
 
 -- Attach shipments saved before their order had its retailer sale ids.
 UPDATE loyalty_order_shipments s
