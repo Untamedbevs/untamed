@@ -5,6 +5,7 @@ import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
 import { resolveMember } from '@/lib/auth/resolve-member'
 import { buildUserUploadKey, getS3Client, s3PublicUrl } from '@/lib/storage/s3'
 import { allowedUploadSize, describeLimit } from '@/lib/storage/upload-limits'
+import { uploadCacheControl } from '@/lib/storage/upload-cache'
 
 export const dynamic = 'force-dynamic'
 
@@ -130,7 +131,7 @@ export async function POST(request: NextRequest) {
       Key: s3Key,
       ContentType: checked.contentType,
       ContentLength: contentLength,
-      CacheControl: 'public, max-age=31536000, immutable',
+      CacheControl: uploadCacheControl(s3Key),
     })
 
     // Sign Content-Type and Content-Length so the browser's PUT must send the

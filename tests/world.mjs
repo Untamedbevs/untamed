@@ -11,6 +11,9 @@ export const world = {
   emailFailure: null,
   metaEvents: [],
   metaConfigured: false,
+  s3: [],
+  s3Failure: null,
+  s3Result: null,
 }
 
 /** Start a test from a clean slate. `tables` seeds the database; `unique` lists unique keys per table. */
@@ -25,6 +28,9 @@ export function resetWorld({ tables = {}, unique = {}, user = null } = {}) {
   world.emailFailure = null
   world.metaEvents = []
   world.metaConfigured = false
+  world.s3 = []
+  world.s3Failure = null
+  world.s3Result = null
   return world.db
 }
 

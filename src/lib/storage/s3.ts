@@ -1,4 +1,5 @@
-import { S3Client } from '@aws-sdk/client-s3'
+import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3'
+import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
 
 let cached: S3Client | null = null
 
@@ -13,6 +14,21 @@ export function getS3Client(): S3Client {
     })
   }
   return cached
+}
+
+/**
+ * A link to one object that works for a few minutes and for nobody else's
+ * request. Used for files that must not be readable by address alone
+ * (receipt photos), so the bucket and CDN can refuse public reads of them.
+ */
+export async function signedGetUrl(s3Key: string, expiresInSeconds = 300): Promise<string> {
+  const command = new GetObjectCommand({
+    Bucket: process.env.AWS_S3_BUCKET!,
+    Key: s3Key,
+    // Never cached by a shared cache on the way back.
+    ResponseCacheControl: 'private, no-store',
+  })
+  return getSignedUrl(getS3Client(), command, { expiresIn: expiresInSeconds })
 }
 
 export function s3PublicUrl(s3Key: string): string {

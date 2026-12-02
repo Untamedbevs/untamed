@@ -171,10 +171,12 @@ class Query {
       return this.returning ? shape(hit.map(copy)) : { data: null, error: null }
     }
     if (this.op === 'delete') {
+      const gone = rows.filter(match)
       const keep = rows.filter((r) => !match(r))
       rows.length = 0
       rows.push(...keep)
-      return { data: null, error: null }
+      // `.delete()...select()` returns what was deleted, as the real API does.
+      return this.returning ? shape(gone.map(copy)) : { data: null, error: null }
     }
     throw new Error(`fake db: unsupported op ${this.op}`)
   }

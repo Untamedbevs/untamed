@@ -1,4 +1,5 @@
 import { memberReceiptView } from '@/lib/receipts/member-view'
+import { memberReceiptImagePath, withPrivateImages } from '@/lib/receipts/images'
 import { NextRequest, NextResponse } from 'next/server'
 import { resolveMember } from '@/lib/auth/resolve-member'
 import { createAdminClient } from '@/lib/supabase/admin'
@@ -108,10 +109,14 @@ export async function GET() {
       )
     }
 
-    const enriched = (receipts || []).map((r) => ({
-      ...memberReceiptView(r),
-      assets: assetsByReceipt[r.id] || [],
-    }))
+    // Photo addresses are the app's own (signed on request), never storage's.
+    const enriched = (receipts || []).map((r) =>
+      withPrivateImages(
+        memberReceiptView(r) as { id: string; image_url?: string | null },
+        (assetsByReceipt[r.id] || []) as Array<{ id: string; url?: string | null }>,
+        memberReceiptImagePath
+      )
+    )
 
     return NextResponse.json({ receipts: enriched })
   } catch (error) {
@@ -251,7 +256,11 @@ export async function POST(request: NextRequest) {
     }
 
     return NextResponse.json({
-      receipt: { ...receipt, assets: assets || [] },
+      receipt: withPrivateImages(
+        memberReceiptView(receipt) as { id: string; image_url?: string | null },
+        (assets || []) as Array<{ id: string; url?: string | null }>,
+        memberReceiptImagePath
+      ),
     })
   } catch (error) {
     console.error('[portal/receipts POST] Failed:', error)

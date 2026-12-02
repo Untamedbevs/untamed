@@ -4,6 +4,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { POINTS } from '@/lib/loyalty/constants'
 import { resolveMemberDataStaff } from '@/lib/auth/resolve-staff'
+import { staffReceiptImagePath, withPrivateImages } from '@/lib/receipts/images'
 
 export async function GET(request: NextRequest) {
   const staff = await resolveMemberDataStaff()
@@ -26,7 +27,28 @@ export async function GET(request: NextRequest) {
     const { data, error } = await query
     if (error) throw error
 
-    return NextResponse.json({ receipts: data || [] })
+    // Every photo of each receipt (a long receipt is often two or three
+    // shots; only the first used to be shown), as the app's own addresses.
+    const rows = (data || []) as Array<{ id: string; image_url?: string | null }>
+    const ids = rows.map((r) => r.id)
+    const assetsByReceipt = new Map<string, Array<{ id: string; url?: string | null }>>()
+    if (ids.length > 0) {
+      const { data: assets, error: assetsError } = await supabase
+        .from('loyalty_receipt_assets')
+        .select('id, receipt_id, display_order')
+        .in('receipt_id', ids)
+        .order('display_order', { ascending: true })
+      if (assetsError) throw assetsError
+      for (const asset of (assets || []) as Array<{ id: string; receipt_id: string }>) {
+        const list = assetsByReceipt.get(asset.receipt_id) ?? []
+        list.push({ id: asset.id })
+        assetsByReceipt.set(asset.receipt_id, list)
+      }
+    }
+
+    return NextResponse.json({
+      receipts: rows.map((r) => withPrivateImages(r, assetsByReceipt.get(r.id) ?? [], staffReceiptImagePath)),
+    })
   } catch {
     return NextResponse.json({ error: 'Failed to load receipts' }, { status: 500 })
   }

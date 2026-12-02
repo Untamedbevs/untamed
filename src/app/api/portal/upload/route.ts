@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { PutObjectCommand } from '@aws-sdk/client-s3'
 import { resolveMember } from '@/lib/auth/resolve-member'
 import { buildUserUploadKey, getS3Client, s3PublicUrl } from '@/lib/storage/s3'
+import { uploadCacheControl } from '@/lib/storage/upload-cache'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -120,7 +121,7 @@ export async function POST(request: NextRequest) {
         Key: s3Key,
         Body: buffer,
         ContentType: checked.contentType,
-        CacheControl: 'public, max-age=31536000, immutable',
+        CacheControl: uploadCacheControl(s3Key),
       })
     )
 

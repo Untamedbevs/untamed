@@ -18,6 +18,7 @@ import {
   folderOfUserKey,
 } from '@/lib/storage/upload-limits'
 import { RATE_LIMITS, takeRateLimit } from '@/lib/security/rate-limit'
+import { uploadCacheControl } from '@/lib/storage/upload-cache'
 
 export const dynamic = 'force-dynamic'
 
@@ -140,7 +141,7 @@ export async function POST(request: NextRequest) {
         Bucket: process.env.AWS_S3_BUCKET!,
         Key: s3Key,
         ContentType: checked.contentType,
-        CacheControl: 'public, max-age=31536000, immutable',
+        CacheControl: uploadCacheControl(s3Key),
       })
 
       const result = await getS3Client().send(cmd)

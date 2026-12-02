@@ -75,10 +75,31 @@ export async function DELETE(
       )
     }
 
-    const { data: assets } = await admin
+    // The files are listed first (deleting the post removes these rows), but
+    // nothing is removed from storage until the post itself is gone.
+    const { data: assets, error: assetsError } = await admin
       .from('ugc_submission_assets')
       .select('s3_key')
       .eq('submission_id', id)
+    if (assetsError) throw new Error(`could not list the post's files: ${assetsError.message}`)
+
+    // Withdraw it only if it is still this member's and still pending, in one
+    // statement, so a staff approval landing at the same moment cannot leave
+    // an approved, paid post with its photos deleted.
+    const { data: withdrawn, error: deleteError } = await admin
+      .from('ugc_submissions')
+      .delete()
+      .eq('id', id)
+      .eq('auth_user_id', member.authUserId)
+      .eq('status', 'pending')
+      .select('id')
+    if (deleteError) throw new Error(`could not delete the post: ${deleteError.message}`)
+    if (!withdrawn || withdrawn.length === 0) {
+      return NextResponse.json(
+        { error: 'This post has just been reviewed, so it can no longer be deleted. Contact support if needed.' },
+        { status: 409 }
+      )
+    }
 
     const bucket = process.env.AWS_S3_BUCKET!
     const s3 = getS3Client()
@@ -103,11 +124,9 @@ export async function DELETE(
       }
     }
 
-    await admin.from('ugc_submissions').delete().eq('id', id)
-
     return NextResponse.json({ ok: true })
   } catch (error) {
-    console.error('[portal/ugc DELETE] Failed:', error)
+    console.error('[portal/ugc DELETE] Failed:', error instanceof Error ? error.message : error)
     return NextResponse.json({ error: 'Delete failed' }, { status: 500 })
   }
 }

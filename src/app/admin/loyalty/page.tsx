@@ -42,6 +42,8 @@ interface ReceiptWithMember {
   id: string
   member_id: string
   image_url: string
+  /** Every photo of the receipt, in order (one for most, more for a long receipt). */
+  assets?: { id: string; url: string }[]
   status: string
   points_awarded: number
   drink_slug: string | null
@@ -393,14 +395,26 @@ export default function AdminLoyaltyPage() {
                 >
                   <div className="flex items-start justify-between gap-4">
                     <div className="flex items-start gap-4 min-w-0">
-                      <a
-                        href={r.image_url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="w-16 h-16 rounded-lg bg-[#1A1A1A] border border-[#333] flex items-center justify-center shrink-0 hover:border-[#9B30FF]/50 transition-colors"
-                      >
-                        <Eye className="w-5 h-5 text-[#666]" />
-                      </a>
+                      {/* One link per photo: a long receipt is often two or three shots,
+                          and only the first used to be reachable from here. */}
+                      <div className="flex shrink-0 flex-col gap-1.5">
+                        {(r.assets && r.assets.length > 0 ? r.assets : [{ id: 'cover', url: r.image_url }]).map((photo, index, all) => (
+                          <a
+                            key={photo.id}
+                            href={photo.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            aria-label={all.length > 1 ? `Open receipt photo ${index + 1} of ${all.length}` : 'Open receipt photo'}
+                            className={cn(
+                              'rounded-lg bg-[#1A1A1A] border border-[#333] flex items-center justify-center gap-1 hover:border-[#9B30FF]/50 transition-colors',
+                              all.length > 1 ? 'w-16 h-8 text-xs text-[#888]' : 'w-16 h-16'
+                            )}
+                          >
+                            <Eye className={all.length > 1 ? 'w-3.5 h-3.5 text-[#666]' : 'w-5 h-5 text-[#666]'} />
+                            {all.length > 1 && <span>{index + 1}</span>}
+                          </a>
+                        ))}
+                      </div>
                       <div className="min-w-0">
                         <p className="text-white text-sm font-medium truncate">
                           {r.member?.first_name || r.member?.email || 'Unknown'}
