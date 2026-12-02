@@ -62,6 +62,12 @@ if (PGlite) {
     await event({ id: 7005, status: 'processed', carrier: 'ups', history: [], updatedAt: 0 }, '2026-11-05T00:00:00Z')
     await event({ id: 9001, status: 'fulfilled', saleListings: [] }, '2026-11-05T00:00:00Z')
     await db.query(`INSERT INTO webhook_events (source, payload) VALUES ('untamed-orders', $1::jsonb)`, [JSON.stringify(shipment(7999, 501, 'delivered', 1790009999))])
+    // R4: a delivery stored without authentication (open mode) is never applied by the backfill.
+    await db.query(`INSERT INTO webhook_events (source, payload, received_at) VALUES ('untamed-order-fulfillment:unverified', $1::jsonb, '2026-11-06T00:00:00Z')`, [JSON.stringify(shipment(7006, 504, 'delivered', 1790000900))])
+    // R4: a stored cancellation is left for staff, not turned into a cancelled shipment.
+    await event(shipment(7007, 504, 'info_received', 1790000900, { cancelled: true }), '2026-11-06T00:00:00Z')
+    // R4: a time later than the delivery's own receipt is capped at the receipt.
+    await event(shipment(7009, 598, 'in_transit', 4000000000), '2026-11-05T00:00:00Z')
 
     seeded = { member }
   }
@@ -110,7 +116,7 @@ if (PGlite) {
 
   test('backfill: stored fulfillment events become shipments, newest event per shipment, matched by retailer sale', async () => {
     const shipments = await all('SELECT accelpay_shipment_id, retailer_sale_id, status, order_id, tracking_number FROM loyalty_order_shipments ORDER BY accelpay_shipment_id')
-    assert.deepEqual(shipments.map((s) => Number(s.accelpay_shipment_id)), [7001, 7002, 7003, 7004])
+    assert.deepEqual(shipments.map((s) => Number(s.accelpay_shipment_id)), [7001, 7002, 7003, 7004, 7009])
     const byId = Object.fromEntries(shipments.map((s) => [Number(s.accelpay_shipment_id), s]))
     assert.equal(byId[7001].status, 'delivered', 'the newest event wins, whatever order they were stored in')
     assert.equal(byId[7001].order_id, (await orderRow(9001)).id)
@@ -118,6 +124,15 @@ if (PGlite) {
     assert.equal(byId[7003].order_id, (await orderRow(9002)).id)
     assert.equal(byId[7004].order_id, null, 'a shipment with no order is kept, unattached')
     assert.equal(byId[7001].tracking_number, '1Z7001')
+  })
+
+  test('R4: the backfill applies no unauthenticated delivery, no stored cancellation, and no time after receipt', async () => {
+    const ids = (await all('SELECT accelpay_shipment_id FROM loyalty_order_shipments')).map((r) => Number(r.accelpay_shipment_id))
+    assert.equal(ids.includes(7006), false, 'an unverified delivery is never applied')
+    assert.equal(ids.includes(7007), false, 'a stored cancellation is left in webhook_events for staff')
+    assert.equal((await orderRow(9004)).fulfillment_status, null)
+    const future = await one('SELECT shipment_updated_at FROM loyalty_order_shipments WHERE accelpay_shipment_id = 7009')
+    assert.equal(new Date(future.shipment_updated_at).toISOString(), '2026-11-05T00:00:00.000Z')
   })
 
   test('backfill: each order gets a fulfillment status; "delivered" means every box arrived', async () => {
@@ -332,6 +347,51 @@ if (PGlite) {
     assert.equal(later.fulfillment_status, 'cancelled')
     assert.equal(await balance(m.id), 4000, 'recording a cancellation does not itself touch points')
     assert.equal((await orderRow(order.saleId)).fulfillment_status, 'cancelled')
+  })
+
+  test('R6: one retailer cancelling does not cancel an order another retailer has not been heard from', async () => {
+    const m = await member()
+    await credit(m.email, m.id, { retailer_sale_ids: [8601, 8602] })
+    const first = await ship({ accelpay_shipment_id: 5601, retailer_sale_id: 8601, status: 'info_received', cancelled: true })
+    assert.equal(first.all_cancelled, false)
+    assert.notEqual(first.fulfillment_status, 'cancelled')
+    const second = await ship({ accelpay_shipment_id: 5602, retailer_sale_id: 8602, status: 'delivered' })
+    assert.deepEqual([second.fulfillment_status, second.all_cancelled], ['delivered', false])
+
+    await credit(m.email, m.id, { retailer_sale_ids: [8611, 8612] })
+    await ship({ accelpay_shipment_id: 5611, retailer_sale_id: 8611, cancelled: true })
+    const both = await ship({ accelpay_shipment_id: 5612, retailer_sale_id: 8612, cancelled: true })
+    assert.deepEqual([both.fulfillment_status, both.all_cancelled], ['cancelled', true])
+  })
+
+  test('R6: an order whose every retailer sale was cancelled before it arrived is saved held, not credited', async () => {
+    const m = await member()
+    await ship({ accelpay_shipment_id: 5701, retailer_sale_id: 8701, status: 'info_received', cancelled: true })
+    const order = await credit(m.email, m.id, { retailer_sale_ids: [8701] })
+    assert.deepEqual([order.result, order.points], ['held', 0])
+    const o = await orderRow(order.saleId)
+    assert.equal(o.points_hold_reason, 'cancelled')
+    assert.equal(o.fulfillment_status, 'cancelled')
+    assert.equal(await balance(m.id), 0)
+    assert.equal((await one('SELECT loyalty_award_order($1, $2) AS pts', [o.id, m.id])).pts, 0)
+
+    // One retailer of two cancelled early: the order is credited as usual.
+    await ship({ accelpay_shipment_id: 5702, retailer_sale_id: 8702, cancelled: true })
+    assert.equal((await credit(m.email, m.id, { retailer_sale_ids: [8702, 8703] })).result, 'credited')
+  })
+
+  test('R6: the hold on a cancelled or reversed order cannot be released', async () => {
+    const m = await member()
+    const held = await credit(m.email, m.id, { points_hold_reason: 'state_not_eligible' })
+    const o = await orderRow(held.saleId)
+    await db.query(`UPDATE loyalty_orders SET cancelled_at = now() WHERE id = $1`, [o.id])
+    assert.equal((await one('SELECT * FROM loyalty_release_order_hold($1, NULL)', [o.id])).result, 'cancelled')
+
+    const other = await credit(m.email, m.id, { points_hold_reason: 'state_unknown' })
+    const r = await orderRow(other.saleId)
+    await db.query(`SELECT * FROM loyalty_reverse_order($1, 'cancelled', NULL)`, [r.id])
+    assert.equal((await one('SELECT * FROM loyalty_release_order_hold($1, NULL)', [r.id])).result, 'cancelled')
+    assert.equal(await balance(m.id), 0)
   })
 
   test('an unknown shipment status never reads as delivered', async () => {

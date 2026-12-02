@@ -27,9 +27,8 @@ import { attributionBelongsToOrder, isUuid } from '@/lib/tracking/attribution-wi
 import { recordCheckoutConsent } from '@/lib/messaging/checkout-consent'
 import type { AccelPayJson } from '@/lib/shop/accelpay-json'
 import { purchaseHoldReason, type PurchaseHoldReason } from '@/lib/loyalty/purchase-eligibility'
-import { handleOrderCancelled, isCancelledStatus, syncSaleStatus } from '@/lib/loyalty/order-status'
+import { isCancelledStatus, syncSaleStatus } from '@/lib/loyalty/order-status'
 import { normalizeStateCode } from '@/lib/rewards/states'
-import { settings } from '@/lib/settings'
 import { raiseOpsAlert } from '@/lib/ops/alerts'
 
 export interface ParsedSaleItem {
@@ -382,13 +381,12 @@ interface CreditRow {
 }
 
 /**
- * Why this sale's points must be held rather than credited, or null. Always
- * null unless a setting asks for it (lib/settings.ts), so by default every
- * order is credited exactly as before.
+ * Why this sale's points must be held rather than credited, or null. A sale
+ * that is already cancelled or refunded never earns. The eligibility holds
+ * apply only when a setting asks for them (lib/settings.ts).
  */
 function holdReasonForSale(sale: ParsedSale, member: OrderMember | null): PurchaseHoldReason | null {
-  // A sale that arrives already cancelled never earns when reversals are on.
-  if (settings.reversePointsOnRefund() && isCancelledStatus(sale.status)) return 'cancelled'
+  if (isCancelledStatus(sale.status)) return 'cancelled'
   return purchaseHoldReason({ purchaseState: sale.shipState, isTradeAccount: member?.isTradeAccount })
 }
 
@@ -399,9 +397,10 @@ function holdReasonForSale(sale: ParsedSale, member: OrderMember | null): Purcha
  * with an email we provision a customer immediately; `pending` is only
  * returned for the rare sale with no buyer email (or no points). `held` means
  * the order was saved but a setting keeps its points back (see
- * holdReasonForSale); staff release it in Admin -> Orders. A duplicate
- * delivery refreshes the saved status and acts on a cancellation. Always
- * applies order attribution (UTM/visitor + referral) before returning.
+ * holdReasonForSale); staff release it in Admin -> Orders (except a
+ * cancelled order's). A duplicate delivery refreshes the saved status and
+ * acts on a cancellation. Always applies order attribution (UTM/visitor +
+ * referral) before returning.
  */
 export async function creditOnlineOrder(
   admin: SupabaseClient,
@@ -488,28 +487,18 @@ export async function creditOnlineOrder(
   }
 
   // A repeat delivery can carry a newer status (processing -> complete, or a
-  // cancellation). The first delivery already saved its own.
-  if (row.result === 'duplicate') {
-    try {
-      await syncSaleStatus(admin, row.order_id, sale.status)
-    } catch (err) {
-      console.error('[orders] status sync failed for sale', sale.saleId, err)
-    }
-  } else if (isCancelledStatus(sale.status)) {
-    // First seen already cancelled: mark it, and reverse or alert.
-    try {
-      await handleOrderCancelled(admin, row.order_id, `AccelPay status "${sale.status}"`)
-    } catch (err) {
-      console.error('[orders] cancellation handling failed for sale', sale.saleId, err)
-    }
-  }
+  // cancellation), and an order can be cancelled by its shipments before it
+  // arrives. Act on it here. A failure is thrown, not logged and dropped, so
+  // the webhook answers 500 and AccelPay sends the delivery again.
+  await syncSaleStatus(admin, row.order_id, sale.status)
 
   // Attribution is idempotent, so a duplicate delivery still applies it in
   // case it arrived after the original processing run.
   await applyOrderAttribution(admin, sale.saleId)
 
   if (row.result === 'held') {
-    return { status: 'held', orderId: row.order_id, reason: holdReason ?? 'state_unknown' }
+    // Held with no reason of the app's own: its shipments showed it cancelled.
+    return { status: 'held', orderId: row.order_id, reason: holdReason ?? 'cancelled' }
   }
   if (row.result === 'duplicate') return { status: 'duplicate' }
   if (row.result === 'credited' && memberId) {

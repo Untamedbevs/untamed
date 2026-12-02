@@ -143,6 +143,39 @@ test('if the settlement fails, the sale is left unclaimed so the next run can se
   assert.equal(db.calls.length, 1, 'the retry goes through')
 })
 
+test('R3: a cancelled or refunded order earns its referrer nothing, and the sale is not claimed', async () => {
+  const cancelled = [
+    { status: 'refunded' },
+    { status: 'processing', cancelled_at: '2026-11-21T00:00:00Z' },
+    { status: 'processing', points_hold_reason: 'cancelled' },
+  ]
+  for (const extra of cancelled) {
+    const db = setup({ loyalty_orders: [{ id: 'o1', accelpay_sale_id: SALE, email: 'friend@example.com', created_at: NOW, raw_payload: null, ...extra }] })
+    await creditPaidConversion(db, SALE)
+    assert.deepEqual(db.calls, [], JSON.stringify(extra))
+    assert.equal(db.tables.loyalty_order_attributions[0].conversion_credited, false)
+  }
+})
+
+test('R18: when a first-purchase lookup fails, nothing is settled and the next run pays the bonus', async () => {
+  for (const table of ['loyalty_orders', 'referral_events']) {
+    const db = setup()
+    let failing = true
+    // PostgREST's answer when the query fails (here: the list lookups, not the order itself).
+    db.hooks.after.push(({ table: t, op, query, result }) => {
+      if (failing && t === table && op === 'select' && (table === 'referral_events' || query.mode !== 'maybe')) {
+        Object.assign(result, { data: null, error: { code: '57014', message: 'canceling statement due to statement timeout' } })
+      }
+    })
+    await quiet(() => creditPaidConversion(db, SALE))
+    assert.deepEqual(db.calls, [], `${table}: not settled as "not a first purchase"`)
+    failing = false
+    await creditPaidConversion(db, SALE)
+    assert.equal(db.calls.length, 1)
+    assert.equal(db.calls[0][1].p_first_purchase, true, `${table}: the retry pays the first-purchase bonus`)
+  }
+})
+
 // ---------------------------------------------------------------------------
 // Before migration 00051
 // ---------------------------------------------------------------------------

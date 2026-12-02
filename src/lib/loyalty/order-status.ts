@@ -27,6 +27,19 @@ export function isCancelledStatus(status: string | null | undefined): boolean {
   return !!status && /cancel|refund|void|chargeback/i.test(status)
 }
 
+/**
+ * Whether a saved order is cancelled or refunded, by any of the ways that is
+ * recorded: its sale status, the cancelled mark, or a 'cancelled' hold. One
+ * rule for everything an order earns (its own points, a referral bonus).
+ */
+export function orderIsCancelled(order: { status?: unknown; cancelled_at?: unknown; points_hold_reason?: unknown }): boolean {
+  return (
+    isCancelledStatus(typeof order.status === 'string' ? order.status : null) ||
+    !!order.cancelled_at ||
+    order.points_hold_reason === 'cancelled'
+  )
+}
+
 const SALE_STATUS_ORDER: Record<string, number> = {
   processing: 1,
   processed: 1,
@@ -61,20 +74,59 @@ export function shouldReplaceSaleStatus(
 // Cancellation
 // ---------------------------------------------------------------------------
 
+interface CancellationState {
+  cancelled_at: string | null
+  points_claimed: boolean
+  points_hold_reason: string | null
+  points_reversed_at: string | null
+}
+
 /**
- * An order was cancelled or refunded. Marks it, then either reverses its
- * points (ORDERS_REVERSE_POINTS_ON_REFUND on) or tells staff, who can reverse
- * them by hand in Admin -> Orders. Safe to call repeatedly: an order is
- * marked, reversed and alerted about at most once.
+ * Whether a cancelled order still has something to do: it is not marked yet,
+ * it has not earned and is not held yet (so it could still be credited), or
+ * automatic reversal is on and its points have not been reversed yet. The
+ * cancelled mark alone is not "done": a reversal that failed after the mark
+ * was written must be tried again (by the next delivery, or by
+ * settlePendingCancellations).
+ */
+export function cancellationUnsettled(order: CancellationState): boolean {
+  if (!order.cancelled_at) return true
+  if (!order.points_claimed && !order.points_hold_reason) return true
+  return settings.reversePointsOnRefund() && !order.points_reversed_at
+}
+
+/**
+ * An order was cancelled or refunded. If it has not earned yet, it is held so
+ * it never does. It is marked, then either its points are reversed
+ * (ORDERS_REVERSE_POINTS_ON_REFUND on) or, if it had earned, staff are told,
+ * and can reverse them by hand in Admin -> Orders. Safe to call repeatedly: an
+ * order is marked, reversed and alerted about at most once. Throws when a step
+ * fails, so the caller can answer with an error and be called again.
  */
 export async function handleOrderCancelled(admin: SupabaseClient, orderId: string, why: string): Promise<void> {
   const { data: order, error } = await admin
     .from('loyalty_orders')
-    .select('id, accelpay_sale_id, cancelled_at, points_awarded, points_claimed, points_reversed_at')
+    .select('id, accelpay_sale_id, cancelled_at, points_awarded, points_claimed, points_hold_reason, points_reversed_at')
     .eq('id', orderId)
     .maybeSingle()
   if (error) throw new Error(`cancelled order lookup failed: ${error.message}`)
-  if (!order) return
+  if (!order || !cancellationUnsettled(order as CancellationState)) return
+
+  let mayHaveEarned = !!order.points_claimed
+  if (!order.points_claimed && !order.points_hold_reason) {
+    // Not credited yet: hold it, so a later sign-in or retry cannot credit it.
+    const { data: held, error: holdError } = await admin
+      .from('loyalty_orders')
+      .update({ points_hold_reason: 'cancelled' })
+      .eq('id', orderId)
+      .eq('points_claimed', false)
+      .is('points_hold_reason', null)
+      .select('id')
+    if (holdError) throw new Error(`cancelled order hold failed: ${holdError.message}`)
+    // Changed since it was read (credited at the same moment, perhaps): treat
+    // it as credited, so it is reversed or staff are told.
+    if (!held || held.length === 0) mayHaveEarned = true
+  }
 
   if (!order.cancelled_at) {
     const { error: markError } = await admin
@@ -90,6 +142,8 @@ export async function handleOrderCancelled(admin: SupabaseClient, orderId: strin
   const points = (order.points_awarded as number) ?? 0
 
   if (!settings.reversePointsOnRefund()) {
+    // Nothing was credited, so there is nothing for staff to reverse.
+    if (!mayHaveEarned) return
     await raiseOpsAlert({
       kind: 'order',
       severity: 'warning',
@@ -123,31 +177,91 @@ export async function handleOrderCancelled(admin: SupabaseClient, orderId: strin
   }
 }
 
+const ORDER_STATE_COLUMNS =
+  'id, status, cancelled_at, points_claimed, points_hold_reason, points_reversed_at, fulfillment_status'
+
 /**
- * Apply a sale status from a repeat delivery to an order that is already
- * saved, and act on a cancellation. Returns the status now stored.
+ * Apply a sale status from a delivery to an order that is saved, and act on a
+ * cancellation: the sale's own status, or every retailer sale cancelled (its
+ * fulfillment status). A cancellation is acted on until it is settled (see
+ * cancellationUnsettled), so one that failed half-way is finished by the next
+ * delivery. Throws when a step fails, so the delivery can be retried.
  */
 export async function syncSaleStatus(
   admin: SupabaseClient,
   orderId: string,
   incoming: string | null | undefined
 ): Promise<void> {
-  if (!incoming) return
-  const { data: order, error } = await admin
-    .from('loyalty_orders')
-    .select('id, status, cancelled_at')
-    .eq('id', orderId)
-    .maybeSingle()
+  const { data: order, error } = await admin.from('loyalty_orders').select(ORDER_STATE_COLUMNS).eq('id', orderId).maybeSingle()
+  if (error && error.code === '42703') {
+    // Migration 00043 is not applied: no cancellation columns yet. Keep the
+    // status up to date, as before; cancellations wait for the migration.
+    const { data: base, error: baseError } = await admin.from('loyalty_orders').select('id, status').eq('id', orderId).maybeSingle()
+    if (baseError) throw new Error(`order status lookup failed: ${baseError.message}`)
+    if (base && incoming && shouldReplaceSaleStatus(base.status as string | null, incoming)) {
+      const { error: updateError } = await admin.from('loyalty_orders').update({ status: incoming }).eq('id', orderId)
+      if (updateError) throw new Error(`order status update failed: ${updateError.message}`)
+    }
+    return
+  }
   if (error) throw new Error(`order status lookup failed: ${error.message}`)
   if (!order) return
 
-  if (shouldReplaceSaleStatus(order.status as string | null, incoming)) {
+  if (incoming && shouldReplaceSaleStatus(order.status as string | null, incoming)) {
     const { error: updateError } = await admin.from('loyalty_orders').update({ status: incoming }).eq('id', orderId)
     if (updateError) throw new Error(`order status update failed: ${updateError.message}`)
   }
-  if (isCancelledStatus(incoming) && !order.cancelled_at) {
-    await handleOrderCancelled(admin, orderId, `AccelPay status "${incoming}"`)
+
+  const why = isCancelledStatus(incoming)
+    ? `AccelPay status "${incoming}"`
+    : isCancelledStatus(order.status as string | null)
+      ? `AccelPay status "${order.status}"`
+      : order.fulfillment_status === 'cancelled'
+        ? 'every shipment was cancelled'
+        : null
+  if (why && cancellationUnsettled(order as CancellationState)) {
+    await handleOrderCancelled(admin, orderId, why)
   }
+}
+
+/**
+ * Finish cancellations left half-done (a reversal that failed after the order
+ * was marked, a hold that was not placed). Run by the hourly reconcile.
+ * Returns how many orders were settled.
+ */
+export async function settlePendingCancellations(admin: SupabaseClient, limit = 50): Promise<number> {
+  const pending = new Map<string, string>()
+  const unheld = await admin
+    .from('loyalty_orders')
+    .select('id, status')
+    .not('cancelled_at', 'is', null)
+    .eq('points_claimed', false)
+    .is('points_hold_reason', null)
+    .limit(limit)
+  if (unheld.error) throw new Error(`pending cancellation lookup failed: ${unheld.error.message}`)
+  for (const row of unheld.data || []) pending.set(row.id as string, row.status as string)
+
+  if (settings.reversePointsOnRefund()) {
+    const unreversed = await admin
+      .from('loyalty_orders')
+      .select('id, status')
+      .not('cancelled_at', 'is', null)
+      .is('points_reversed_at', null)
+      .limit(limit)
+    if (unreversed.error) throw new Error(`pending reversal lookup failed: ${unreversed.error.message}`)
+    for (const row of unreversed.data || []) pending.set(row.id as string, row.status as string)
+  }
+
+  let settled = 0
+  for (const [orderId, status] of pending) {
+    try {
+      await handleOrderCancelled(admin, orderId, isCancelledStatus(status) ? `AccelPay status "${status}"` : 'cancelled')
+      settled++
+    } catch (err) {
+      console.error('[orders] pending cancellation not settled for order', orderId, err)
+    }
+  }
+  return settled
 }
 
 // ---------------------------------------------------------------------------
@@ -231,7 +345,8 @@ export type ShipmentResult =
  * Save a shipment event and update its order's fulfillment status, in one
  * locked call (`loyalty_record_shipment`). A shipment whose order is not
  * saved yet is kept ('unmatched') and attached when the order arrives. When
- * every shipment of an order is cancelled, the order is treated as cancelled.
+ * every retailer sale of an order has been heard from and every shipment is
+ * cancelled, the order is treated as cancelled.
  */
 export async function recordShipment(admin: SupabaseClient, shipment: ParsedShipment): Promise<ShipmentResult> {
   const { data, error } = await admin.rpc('loyalty_record_shipment', {
@@ -256,9 +371,11 @@ export async function recordShipment(admin: SupabaseClient, shipment: ParsedShip
   if (!row) throw new Error('loyalty_record_shipment returned nothing')
 
   if (row.result === 'unmatched') return { result: 'unmatched' }
-  if (row.result === 'stale') return { result: 'stale', orderId: row.order_id }
-  if (row.all_cancelled && row.order_id) {
+  // A stale retry still finishes a cancellation an earlier delivery left half-done.
+  const cancelled = row.result === 'stale' ? row.fulfillment_status === 'cancelled' : row.all_cancelled
+  if (cancelled && row.order_id) {
     await handleOrderCancelled(admin, row.order_id, 'every shipment was cancelled')
   }
+  if (row.result === 'stale') return { result: 'stale', orderId: row.order_id }
   return { result: 'recorded', orderId: row.order_id as string, fulfillmentStatus: row.fulfillment_status }
 }

@@ -4,6 +4,7 @@ import { POINTS } from '@/lib/loyalty/constants'
 import { applyPoints } from '@/lib/rewards/ledger'
 import { CAPS } from '@/lib/rewards/program'
 import { attributionBelongsToOrder } from '@/lib/tracking/attribution-window'
+import { orderIsCancelled } from '@/lib/loyalty/order-status'
 
 export type ReferralCounter = 'total_clicks' | 'consumer_signups' | 'distributor_leads' | 'paid_conversions'
 
@@ -579,12 +580,16 @@ export async function creditPaidConversion(
   try {
     if (!accelPaySaleId) return
 
+    // '*': cancelled_at exists only once migration 00043 is applied.
     const { data: order } = await supabase
       .from('loyalty_orders')
-      .select('id, email, created_at, raw_payload')
+      .select('*')
       .eq('accelpay_sale_id', accelPaySaleId)
       .maybeSingle()
     if (!order) return // Order row not created yet; the other path will retry.
+    // A cancelled or refunded order earns nobody anything (the same rule as
+    // its own points: lib/loyalty/orders.ts). Left unclaimed, not settled.
+    if (orderIsCancelled(order)) return
 
     const { data: attribution } = await supabase
       .from('loyalty_order_attributions')
@@ -611,7 +616,7 @@ export async function creditPaidConversion(
     // Checked BEFORE inserting the new event so the new row doesn't count.
     let isFirstPurchase = false
     if (buyerEmail && !isSelfReferral) {
-      const { data: priorPurchase } = await supabase
+      const { data: priorPurchase, error: priorError } = await supabase
         .from('referral_events')
         .select('id')
         .eq('participant_id', referrer.id)
@@ -630,9 +635,10 @@ export async function creditPaidConversion(
         .neq('id', order.id)
         .lt('created_at', order.created_at as string)
         .limit(EARLIER_ORDER_SCAN)
-      if (earlierError) {
-        console.error('[referral] earlier-order lookup failed; no first-purchase bonus:', earlierError.message)
-      }
+      // A lookup that failed decides nothing: throw before anything is
+      // settled, so the sale stays unclaimed and the next run decides it.
+      if (priorError) throw new Error(`earlier referral lookup failed: ${priorError.message}`)
+      if (earlierError) throw new Error(`earlier-order lookup failed: ${earlierError.message}`)
       const candidates = earlierOrders || []
       const sameMailboxOrder = candidates.some(
         (o) => typeof o.email === 'string' && sameMailbox(o.email, buyerEmail)
@@ -645,9 +651,8 @@ export async function creditPaidConversion(
           accelPaySaleId
         )
       }
-      // A failed or incomplete lookup pays no bonus rather than treating the
-      // buyer as new.
-      const earlierOrder = !!earlierError || truncated || sameMailboxOrder
+      // An incomplete lookup pays no bonus rather than treating the buyer as new.
+      const earlierOrder = truncated || sameMailboxOrder
       isFirstPurchase = !priorPurchase && !earlierOrder
     }
 

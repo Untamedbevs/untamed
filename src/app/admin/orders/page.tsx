@@ -363,7 +363,7 @@ export default function AdminOrdersPage() {
 
                       {data.canAct && !data.migrationPending && (
                         <div className="flex flex-wrap gap-2 pt-1">
-                          {order.points_hold_reason && !order.points_claimed && !order.points_reversed_at && (
+                          {order.points_hold_reason && !order.points_claimed && !order.points_reversed_at && !order.cancelled_at && (
                             <button
                               type="button"
                               disabled={busyId === order.id}

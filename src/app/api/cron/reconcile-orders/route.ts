@@ -2,7 +2,13 @@ import { NextRequest } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { accelPayConfigured, fetchSalesInWindow } from '@/lib/shop/accelpay-api'
 import { creditOnlineOrder, parseAccelPaySale } from '@/lib/loyalty/orders'
-import { isCancelledStatus, shouldReplaceSaleStatus, syncSaleStatus } from '@/lib/loyalty/order-status'
+import {
+  cancellationUnsettled,
+  isCancelledStatus,
+  settlePendingCancellations,
+  shouldReplaceSaleStatus,
+  syncSaleStatus,
+} from '@/lib/loyalty/order-status'
 import { sweepPendingMetaPurchases } from '@/lib/tracking/order-meta-purchase'
 import { lookbackHours } from '@/lib/loyalty/reconcile-window'
 import { runCron } from '@/lib/ops/cron'
@@ -27,8 +33,9 @@ const DEAD_ATTRIBUTION_MS = 8 * 24 * 60 * 60 * 1000
  *     already have, which is how a cancellation or refund is noticed. It never
  *     credits from this pass: only a completed sale, or the order webhook,
  *     creates an order.
- *  3. Sends any Meta Purchase events still waiting, and clears order
- *     attributions that can no longer belong to an order.
+ *  3. Finishes cancellations left half-done (a reversal that failed), sends
+ *     any Meta Purchase events still waiting, and clears order attributions
+ *     that can no longer belong to an order.
  */
 export async function GET(request: NextRequest) {
   return runCron('cron/reconcile-orders', request, async () => {
@@ -82,6 +89,7 @@ export async function GET(request: NextRequest) {
     const statusSync = outOfTime() ? { skipped: 'out of time' } : await syncStatuses(admin, startTime, endTime, outOfTime)
 
     // 3. Housekeeping.
+    const cancellationsSettled = outOfTime() ? 0 : await settleCancellations(admin)
     const metaPurchasesSent = outOfTime() ? 0 : await sweepPendingMetaPurchases(admin)
     const deadAttributionsRemoved = outOfTime() ? 0 : await removeDeadAttributions(admin)
 
@@ -111,6 +119,7 @@ export async function GET(request: NextRequest) {
       skipped,
       notReached,
       statusSync,
+      cancellationsSettled,
       metaPurchasesSent,
       deadAttributionsRemoved,
     }
@@ -138,23 +147,30 @@ async function syncStatuses(
     if (incoming.size === 0) return { scanned: all.sales.length, updated: 0 }
 
     let updated = 0
+    let failed = 0
     const ids = [...incoming.keys()]
     for (let i = 0; i < ids.length && !outOfTime(); i += 200) {
       const { data: orders, error } = await admin
         .from('loyalty_orders')
-        .select('id, accelpay_sale_id, status, cancelled_at')
+        .select('id, accelpay_sale_id, status, cancelled_at, points_claimed, points_hold_reason, points_reversed_at')
         .in('accelpay_sale_id', ids.slice(i, i + 200))
       if (error) throw new Error(`order lookup failed: ${error.message}`)
       for (const order of orders || []) {
         const status = incoming.get(order.accelpay_sale_id as number)
         const changed = shouldReplaceSaleStatus(order.status as string | null, status)
-        const newlyCancelled = isCancelledStatus(status) && !order.cancelled_at
-        if (!changed && !newlyCancelled) continue
-        await syncSaleStatus(admin, order.id as string, status)
-        updated++
+        // Until it is settled, not only the first time it is seen.
+        const cancelled = isCancelledStatus(status) && cancellationUnsettled(order)
+        if (!changed && !cancelled) continue
+        try {
+          await syncSaleStatus(admin, order.id as string, status)
+          updated++
+        } catch (err) {
+          console.error('[cron/reconcile-orders] status sync failed for sale', order.accelpay_sale_id, err)
+          failed++
+        }
       }
     }
-    return { scanned: all.sales.length, updated }
+    return { scanned: all.sales.length, updated, failed }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
     await raiseOpsAlert({
@@ -165,6 +181,16 @@ async function syncStatuses(
       dedupeKey: `reconcile-status-sync:${new Date().toISOString().slice(0, 10)}`,
     })
     return { error: message.slice(0, 200) }
+  }
+}
+
+/** Finish half-done cancellations. Never fails the run; a failure is retried next hour. */
+async function settleCancellations(admin: ReturnType<typeof createAdminClient>): Promise<number> {
+  try {
+    return await settlePendingCancellations(admin)
+  } catch (err) {
+    console.error('[cron/reconcile-orders] pending cancellations not settled:', err)
+    return 0
   }
 }
 

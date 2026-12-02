@@ -163,3 +163,18 @@ test('the lookup searches near the time the post claims first, then the last two
   const found = await lookUpSale(5, null, async () => ({ sales: [{ id: '5', status: 'x' }], truncated: false, requests: 1 }), now)
   assert.equal(found.state, 'found')
 }))
+
+test('R4: a delivery that could not be authenticated is stored under its own source, so nothing later reads it as verified', () => unsigned({ ACCELPAY_API_TOKEN: 'api-token' }, async () => {
+  const db = setup([structuredClone(MEMBER)])
+  const shipment = { id: 77, saleId: 9242, status: 'delivered', cancelled: false, carrier: 'ups', trackingNumber: '1Z', createdAt: NOW, updatedAt: NOW, history: [], listings: [], trackingUpdates: [] }
+  await withAccelPay([sale(4242)], async () => {
+    await deliver(ordersWebhook, sale(4242))
+    await deliver(fulfillment, shipment)
+  })
+  assert.deepEqual(db.tables.webhook_events.map((e) => e.source), ['untamed-orders:unverified', 'untamed-order-fulfillment:unverified'])
+
+  await quiet(() => withEnv({ ACCELPAY_WEBHOOK_SECRET: 'hook-secret' }, () =>
+    fulfillment.POST(jsonRequest('https://site.test/api/webhooks/untamed-order-fulfillment?token=hook-secret', { body: shipment }))
+  ))
+  assert.equal(db.tables.webhook_events.at(-1).source, 'untamed-order-fulfillment', 'an authenticated one keeps the plain source')
+}))

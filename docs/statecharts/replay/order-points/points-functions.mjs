@@ -51,6 +51,13 @@ function attachShipments(db, order) {
   refreshFulfillment(db, order.id)
 }
 
+// Every retailer sale of the order was cancelled: an order not yet credited never is (00043).
+function holdIfCancelled(order) {
+  if (order.fulfillment_status !== 'cancelled' || order.points_claimed) return false
+  order.points_hold_reason = order.points_hold_reason ?? 'cancelled'
+  return true
+}
+
 function creditOnlineOrder(db, { p_order, p_member_id }) {
   const orders = db.rows('loyalty_orders')
   const hold = typeof p_order.points_hold_reason === 'string' && p_order.points_hold_reason.trim() ? p_order.points_hold_reason.trim() : null
@@ -66,7 +73,8 @@ function creditOnlineOrder(db, { p_order, p_member_id }) {
     orders.push(order)
     db.step('order saved')
     attachShipments(db, order)
-    if (hold != null) return one({ result: 'held', order_id: order.id, points: 0 })
+    const cancelledHold = holdIfCancelled(order)
+    if (hold != null || cancelledHold) return one({ result: 'held', order_id: order.id, points: 0 })
     if (p_member_id != null && order.points_awarded > 0) {
       return one({ result: 'credited', order_id: order.id, points: awardOrder(db, order.id, p_member_id) })
     }
@@ -77,6 +85,7 @@ function creditOnlineOrder(db, { p_order, p_member_id }) {
   if (!existing.retailer_sale_ids || existing.retailer_sale_ids.length === 0) existing.retailer_sale_ids = p_order.retailer_sale_ids ?? []
   if (!existing.points_claimed) existing.points_hold_reason = existing.points_hold_reason ?? hold
   attachShipments(db, existing)
+  holdIfCancelled(existing)
   if (p_member_id != null) {
     const awarded = awardOrder(db, existing.id, p_member_id)
     if (awarded > 0) return one({ result: 'credited', order_id: existing.id, points: awarded })
@@ -108,6 +117,9 @@ function releaseOrderHold(db, { p_order_id, p_staff_id = null }) {
   const order = db.rows('loyalty_orders').find((o) => o.id === p_order_id) // FOR UPDATE
   if (!order) return one({ result: 'not_found', points: 0 })
   if (order.points_claimed) return one({ result: 'already_credited', points: 0 })
+  if (order.cancelled_at != null || order.points_reversed_at != null || order.points_hold_reason === 'cancelled') {
+    return one({ result: 'cancelled', points: 0 })
+  }
   if (order.points_hold_reason == null) return one({ result: 'not_held', points: 0 })
   order.points_note = `${order.points_note ?? ''}[hold "${order.points_hold_reason}" released by staff ${p_staff_id ?? 'unknown'}] `
   order.points_hold_reason = null
@@ -150,12 +162,14 @@ function refreshFulfillment(db, orderId) {
   const shipments = db.rows('loyalty_order_shipments').filter((s) => s.order_id === orderId)
   if (shipments.length === 0) return null
   const live = shipments.filter((s) => !s.cancelled)
-  let status = 'cancelled'
+  const order = db.rows('loyalty_orders').find((o) => o.id === orderId)
+  // All cancelled: the order is cancelled only once every retailer sale has been heard from.
+  const heardFrom = new Set(shipments.map((s) => s.retailer_sale_id))
+  let status = (order.retailer_sale_ids || []).every((id) => heardFrom.has(id)) ? 'cancelled' : 'partly_cancelled'
   if (live.length > 0) {
     const first = [...live].sort((a, b) => shipmentRank(a.status) - shipmentRank(b.status) || (shipmentTime(a) < shipmentTime(b) ? 1 : -1))[0]
     status = String(first.status ?? '').trim().toLowerCase() || 'unknown'
   }
-  const order = db.rows('loyalty_orders').find((o) => o.id === orderId)
   Object.assign(order, { fulfillment_status: status, fulfillment_updated_at: shipments.map(shipmentTime).sort().at(-1) || null })
   return status
 }

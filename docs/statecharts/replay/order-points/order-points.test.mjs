@@ -33,11 +33,12 @@ const history = (db) => db.tables.loyalty_transactions.reduce((sum, t) => sum + 
 const orderCredits = (db) => db.tables.loyalty_transactions.filter((t) => t.type === 'online_order' && t.order_id).length
 const redeemTee = (db) => redeemReward(db, { memberId: MEMBER, rewardSlug: 'tee', rewardLabel: 'Untamed tee', pointsCost: 10000 })
 
-// How many database calls one creditOnlineOrder makes for this member and sale.
-const stepsInCredit = await (async () => {
+// How many database calls one creditOnlineOrder makes for this member and sale, and which one is
+// the locked call (after it, the order is credited; the calls after it act on the saved order).
+const { stepsInCredit, lockedCall } = await (async () => {
   const db = setup(0)
   await creditOnlineOrder(db, sale)
-  return db.log.length
+  return { stepsInCredit: db.log.length, lockedCall: db.log.findIndex((q) => q.fn === 'loyalty_credit_online_order') }
 })()
 
 test('creditOnlineOrder writes points only through the locked call', async () => {
@@ -96,9 +97,11 @@ test('a delivery that stops anywhere gets its points from the retry, exactly onc
     // The locked call is all or nothing: a stop inside it leaves no trace.
     if (stop.inside) assert.equal(db.tables.loyalty_orders.length, 0, stop.label)
 
-    // AccelPay's fulfillment webhook and the hourly reconcile deliver the same sale again.
+    // AccelPay's fulfillment webhook and the hourly reconcile deliver the same sale again. A stop
+    // after the locked call finished leaves the order credited, so the retry finds a duplicate.
+    const committed = (stop.after ?? -1) >= lockedCall || (stop.before ?? -1) > lockedCall
     const first = await creditOnlineOrder(db, sale)
-    assert.equal(first.status, stop.after === stepsInCredit - 1 ? 'duplicate' : 'credited', stop.label)
+    assert.equal(first.status, committed ? 'duplicate' : 'credited', stop.label)
     assert.deepEqual(await creditOnlineOrder(db, sale), { status: 'duplicate' }, stop.label)
     // And the sign-in recovery finds nothing left to do.
     assert.equal(await claimPendingOrdersForMember(db, MEMBER, EMAIL), 0, stop.label)
@@ -307,7 +310,6 @@ test('with automatic reversal off (the default), a cancelled order keeps its poi
   assert.equal(balance(db), 4000)
   assert.ok(db.tables.loyalty_orders[0].cancelled_at)
   assert.equal(db.tables.loyalty_orders[0].points_reversed_at, null)
-  assert.equal(alerts.length, 2, 'raised each time; the dedupe key makes it one alert')
-  assert.equal(new Set(alerts.map((a) => a.dedupeKey)).size, 1)
+  assert.equal(alerts.length, 1, 'raised once: a repeat finds the cancellation already settled')
   assert.match(alerts[0].message, /not reversed/)
 })

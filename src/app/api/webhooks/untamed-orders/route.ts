@@ -45,7 +45,9 @@ export async function POST(request: NextRequest) {
   }
 
   const admin = createAdminClient()
-  await captureWebhookEvent(admin, 'untamed-orders', body)
+  // An unauthenticated delivery is kept apart, so nothing that reads stored
+  // deliveries later (migration 00043's backfill, a replay) takes it as AccelPay's.
+  await captureWebhookEvent(admin, unverified ? 'untamed-orders:unverified' : 'untamed-orders', body)
 
   let sale = parseAccelPaySale(body)
   if (!sale) {

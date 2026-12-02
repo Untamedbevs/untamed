@@ -169,6 +169,7 @@ export async function releaseOrderHold(admin: SupabaseClient, orderId: string, s
   if (row.result === 'not_found') return { ok: false, status: 404, error: 'Order not found' }
   if (row.result === 'not_held') return { ok: false, status: 409, error: 'This order has no hold to release.' }
   if (row.result === 'already_credited') return { ok: false, status: 409, error: 'This order was already credited.' }
+  if (row.result === 'cancelled') return { ok: false, status: 409, error: 'This order was cancelled or refunded, so its points stay held.' }
   return { ok: true, result: row.result, points: row.points }
 }
 

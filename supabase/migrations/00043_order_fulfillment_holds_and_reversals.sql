@@ -12,9 +12,12 @@
 --    credited (ship-to state not eligible for purchase points, state unknown,
 --    trade account, cancelled). loyalty_orders.points_hold_reason (00028) has
 --    been there for this; loyalty_award_order now honours it, and staff can
---    release a hold. Nothing sets a hold unless the app is configured to
---    (REWARDS_ELIGIBILITY_ENFORCED, off by default), so crediting is unchanged
---    until then.
+--    release a hold. The eligibility holds are set only when the app is
+--    configured to (REWARDS_ELIGIBILITY_ENFORCED, off by default). An order
+--    that is already cancelled when it is saved (by its sale status, or
+--    because every one of its retailer sales was cancelled) is held as
+--    'cancelled' and never credited. A cancelled order's hold cannot be
+--    released.
 --
 -- 3. Reversals. loyalty_reverse_order takes back the points an order earned
 --    when it is refunded or cancelled, at most once, never below zero. Nothing
@@ -22,7 +25,10 @@
 --
 -- Backfill (bottom of the file): retailer sale ids and ship-to state from each
 -- order's stored payload, and shipments from the stored webhook events. It
--- reads and derives; it never changes points, balances or the ledger.
+-- reads and derives; it never changes points, balances or the ledger. Stored
+-- events may have been accepted without authentication, so the backfill never
+-- applies a cancellation from them (those stay in webhook_events for staff)
+-- nor a time later than the event was received.
 --
 -- Safe to re-run: every statement is IF NOT EXISTS / CREATE OR REPLACE /
 -- guarded, and the backfill only fills what is still empty.
@@ -180,10 +186,12 @@ AS $$
   END
 $$;
 
--- Recompute an order's fulfillment summary from its shipments: 'cancelled'
--- when every shipment is cancelled, otherwise the status of the shipment that
--- is least far along (so "delivered" means every box arrived). Returns the
--- new status; leaves the order alone when it has no shipments.
+-- Recompute an order's fulfillment summary from its shipments: the status of
+-- the live shipment that is least far along (so "delivered" means every box
+-- arrived). When every shipment heard of is cancelled, 'cancelled' only if
+-- each of the order's retailer sales has a shipment: one retailer cancelling
+-- says nothing about another that has not shipped yet ('partly_cancelled').
+-- Returns the new status; leaves the order alone when it has no shipments.
 CREATE OR REPLACE FUNCTION loyalty_refresh_order_fulfillment(p_order_id UUID)
 RETURNS TEXT
 LANGUAGE plpgsql
@@ -206,7 +214,19 @@ BEGIN
   END IF;
 
   IF v_live = 0 THEN
-    v_status := 'cancelled';
+    IF EXISTS (
+      SELECT 1
+      FROM loyalty_orders o, unnest(o.retailer_sale_ids) AS r(retailer_sale_id)
+      WHERE o.id = p_order_id
+        AND NOT EXISTS (
+          SELECT 1 FROM loyalty_order_shipments s
+          WHERE s.order_id = p_order_id AND s.retailer_sale_id = r.retailer_sale_id
+        )
+    ) THEN
+      v_status := 'partly_cancelled';
+    ELSE
+      v_status := 'cancelled';
+    END IF;
   ELSE
     SELECT COALESCE(NULLIF(lower(btrim(s.status)), ''), 'unknown') INTO v_status
     FROM loyalty_order_shipments s
@@ -232,8 +252,8 @@ $$;
 -- Save one shipment event and update its order. p_shipment holds
 -- loyalty_order_shipments columns. A delivery older than what is stored is
 -- ignored ('stale'). result is 'recorded' (order found), 'unmatched' (saved,
--- no order yet) or 'stale'. all_cancelled says whether every shipment of the
--- order is now cancelled.
+-- no order yet) or 'stale'. all_cancelled says whether the order is now
+-- cancelled: every retailer sale heard from, and every shipment cancelled.
 CREATE OR REPLACE FUNCTION loyalty_record_shipment(p_shipment JSONB)
 RETURNS TABLE (result TEXT, order_id UUID, fulfillment_status TEXT, all_cancelled BOOLEAN)
 LANGUAGE plpgsql
@@ -363,7 +383,9 @@ $$;
 -- points_hold_reason. A new order saved with a hold reason returns 'held' and
 -- earns nothing. A retry never clears a hold (only staff release one), and
 -- fills in the ship state and retailer sale ids when the saved order lacks
--- them. Shipment events that arrived before the order are attached to it.
+-- them. Shipment events that arrived before the order are attached to it;
+-- when they show the order cancelled, an order not yet credited is held as
+-- 'cancelled' instead.
 CREATE OR REPLACE FUNCTION loyalty_credit_online_order(p_order JSONB, p_member_id UUID)
 RETURNS TABLE (result TEXT, order_id UUID, points INTEGER)
 LANGUAGE plpgsql
@@ -432,6 +454,18 @@ BEGIN
     PERFORM loyalty_refresh_order_fulfillment(v_order_id);
   END IF;
 
+  -- Every retailer sale of this order was cancelled: if it has not earned
+  -- yet, it never does.
+  IF EXISTS (
+    SELECT 1 FROM loyalty_orders o
+    WHERE o.id = v_order_id AND o.fulfillment_status = 'cancelled' AND NOT o.points_claimed
+  ) THEN
+    UPDATE loyalty_orders o
+    SET points_hold_reason = COALESCE(o.points_hold_reason, 'cancelled')
+    WHERE o.id = v_order_id;
+    v_hold := COALESCE(v_hold, 'cancelled');
+  END IF;
+
   IF v_new THEN
     IF v_hold IS NOT NULL THEN
       RETURN QUERY SELECT 'held'::TEXT, v_order_id, 0;
@@ -457,7 +491,8 @@ $$;
 
 -- Release a held order: clear the hold and credit it if it has a member.
 -- result is 'credited', 'pending' (no member yet; credited when they sign
--- in), 'not_held', 'already_credited' or 'not_found'.
+-- in), 'not_held', 'already_credited', 'cancelled' (a cancelled or reversed
+-- order stays held) or 'not_found'.
 CREATE OR REPLACE FUNCTION loyalty_release_order_hold(p_order_id UUID, p_staff_id UUID)
 RETURNS TABLE (result TEXT, points INTEGER)
 LANGUAGE plpgsql
@@ -476,6 +511,11 @@ BEGIN
   END IF;
   IF v_order.points_claimed THEN
     RETURN QUERY SELECT 'already_credited'::TEXT, 0;
+    RETURN;
+  END IF;
+  IF v_order.cancelled_at IS NOT NULL OR v_order.points_reversed_at IS NOT NULL
+     OR v_order.points_hold_reason = 'cancelled' THEN
+    RETURN QUERY SELECT 'cancelled'::TEXT, 0;
     RETURN;
   END IF;
   IF v_order.points_hold_reason IS NULL THEN
@@ -628,40 +668,61 @@ WHERE o.ship_state IS NULL
 
 -- Shipments, from the stored fulfillment webhook events: the newest event for
 -- each shipment. Shipments already present are left as they are.
+--
+-- These events may have been accepted without authentication (before this
+-- branch, a delivery was accepted unauthenticated while
+-- ACCELPAY_WEBHOOK_SECRET was unset; deliveries the app now accepts that way
+-- are stored under the source 'untamed-order-fulfillment:unverified' and are
+-- not read here). So a shipment whose newest event is a cancellation is left
+-- out, for staff to check, and an event's time is never taken as later than
+-- when it was received, so a forged future time cannot make later real
+-- updates look stale.
 INSERT INTO loyalty_order_shipments (
   accelpay_shipment_id, retailer_sale_id, order_id, status, cancelled, carrier,
   tracking_number, tracking_link, shipment_updated_at, raw_payload
 )
-SELECT DISTINCT ON ((e.payload->>'id')::BIGINT)
-  (e.payload->>'id')::BIGINT,
-  (e.payload->>'saleId')::BIGINT,
-  (
-    SELECT o.id FROM loyalty_orders o
-    WHERE o.retailer_sale_ids @> ARRAY[(e.payload->>'saleId')::BIGINT]
-    ORDER BY o.created_at
-    LIMIT 1
-  ),
-  NULLIF(btrim(COALESCE(e.payload->>'status', '')), ''),
-  (e.payload->>'cancelled') = 'true',
-  NULLIF(btrim(COALESCE(e.payload->>'carrier', '')), ''),
-  NULLIF(btrim(COALESCE(e.payload->>'trackingNumber', '')), ''),
-  NULLIF(btrim(COALESCE(e.payload->>'trackingLink', '')), ''),
-  loyalty_epoch_to_timestamptz(e.payload->>'updatedAt'),
-  e.payload
-FROM webhook_events e
-WHERE e.source = 'untamed-order-fulfillment'
-  AND jsonb_typeof(e.payload) = 'object'
-  AND (e.payload->>'id') ~ '^[0-9]{1,18}$'
-  AND (e.payload->>'saleId') ~ '^[0-9]{1,18}$'
-  AND (
-    e.payload ? 'carrier'
-    OR e.payload ? 'trackingNumber'
-    OR jsonb_typeof(e.payload->'history') = 'array'
-  )
-ORDER BY
-  (e.payload->>'id')::BIGINT,
-  loyalty_epoch_to_timestamptz(e.payload->>'updatedAt') DESC NULLS LAST,
-  e.received_at DESC
+SELECT
+  latest.accelpay_shipment_id, latest.retailer_sale_id, latest.order_id, latest.status, false,
+  latest.carrier, latest.tracking_number, latest.tracking_link, latest.shipment_updated_at, latest.payload
+FROM (
+  SELECT DISTINCT ON ((e.payload->>'id')::BIGINT)
+    (e.payload->>'id')::BIGINT AS accelpay_shipment_id,
+    (e.payload->>'saleId')::BIGINT AS retailer_sale_id,
+    (
+      SELECT o.id FROM loyalty_orders o
+      WHERE o.retailer_sale_ids @> ARRAY[(e.payload->>'saleId')::BIGINT]
+      ORDER BY o.created_at
+      LIMIT 1
+    ) AS order_id,
+    NULLIF(btrim(COALESCE(e.payload->>'status', '')), '') AS status,
+    (e.payload->>'cancelled') = 'true' AS cancelled,
+    NULLIF(btrim(COALESCE(e.payload->>'carrier', '')), '') AS carrier,
+    NULLIF(btrim(COALESCE(e.payload->>'trackingNumber', '')), '') AS tracking_number,
+    NULLIF(btrim(COALESCE(e.payload->>'trackingLink', '')), '') AS tracking_link,
+    CASE
+      WHEN loyalty_epoch_to_timestamptz(e.payload->>'updatedAt') > e.received_at THEN e.received_at
+      ELSE loyalty_epoch_to_timestamptz(e.payload->>'updatedAt')
+    END AS shipment_updated_at,
+    e.payload
+  FROM webhook_events e
+  WHERE e.source = 'untamed-order-fulfillment'
+    AND jsonb_typeof(e.payload) = 'object'
+    AND (e.payload->>'id') ~ '^[0-9]{1,18}$'
+    AND (e.payload->>'saleId') ~ '^[0-9]{1,18}$'
+    AND (
+      e.payload ? 'carrier'
+      OR e.payload ? 'trackingNumber'
+      OR jsonb_typeof(e.payload->'history') = 'array'
+    )
+  ORDER BY
+    (e.payload->>'id')::BIGINT,
+    CASE
+      WHEN loyalty_epoch_to_timestamptz(e.payload->>'updatedAt') > e.received_at THEN e.received_at
+      ELSE loyalty_epoch_to_timestamptz(e.payload->>'updatedAt')
+    END DESC NULLS LAST,
+    e.received_at DESC
+) latest
+WHERE latest.cancelled IS NOT TRUE
 ON CONFLICT (accelpay_shipment_id) DO NOTHING;
 
 -- Attach shipments saved before their order had its retailer sale ids.
