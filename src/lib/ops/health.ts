@@ -138,7 +138,7 @@ export function configIssues(env: NodeJS.ProcessEnv = process.env): ConfigIssue[
 
   if (!has('CRON_SECRET')) {
     warning('CRON_SECRET not set: jobs running in open mode. Anyone can call a scheduled job, but each job runs at most once per slot of its schedule (claimed in the database), so it cannot be made to run early or more often than scheduled. Set CRON_SECRET in Vercel to require Vercel Cron.')
-    if (!has('LINK_SIGNING_SECRET')) critical('Neither LINK_SIGNING_SECRET nor CRON_SECRET is set: email links (sign-up confirmation, unsubscribe, preferences) cannot be signed, so those emails fail.')
+    if (!has('LINK_SIGNING_SECRET')) warning('Neither LINK_SIGNING_SECRET nor CRON_SECRET is set: email links (sign-up confirmation, unsubscribe, preferences) are signed with a key derived from SUPABASE_SERVICE_ROLE_KEY. They work, but would stop working if that key were rotated. Set LINK_SIGNING_SECRET.')
   }
   if (!has('ACCELPAY_WEBHOOK_SECRET')) {
     if (has('ACCELPAY_API_TOKEN')) {
@@ -149,7 +149,7 @@ export function configIssues(env: NodeJS.ProcessEnv = process.env): ConfigIssue[
   }
   if (!has('ACCELPAY_API_TOKEN')) warning('ACCELPAY_API_TOKEN is not set: the hourly order reconcile cannot run, so a missed webhook is a missed order.')
   if (!has('CE_OPS_SECRET')) warning('CE_OPS_SECRET is not set: /api/ops/health and /api/ops/snapshot answer 503.')
-  if (!has('LINK_SIGNING_SECRET')) warning('LINK_SIGNING_SECRET is not set: email links are signed with CRON_SECRET, which then cannot be rotated without breaking links already sent.')
+  if (!has('LINK_SIGNING_SECRET') && has('CRON_SECRET')) warning('LINK_SIGNING_SECRET is not set: email links are signed with CRON_SECRET, which then cannot be rotated without breaking links already sent.')
   if (!has('IP_HASH_SECRET')) warning('IP_HASH_SECRET is not set: IP hashes are keyed with CRON_SECRET.')
   if (!has('EMAIL_POSTAL_ADDRESS')) warning('EMAIL_POSTAL_ADDRESS is not set: marketing email carries only the city and ZIP.')
   if (has('NEXT_PUBLIC_TURNSTILE_SITE_KEY') !== has('TURNSTILE_SECRET_KEY')) {

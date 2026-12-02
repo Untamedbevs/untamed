@@ -153,6 +153,22 @@ async function queued(db, { status = 'sending', emails = ['ann@example.com', 'bo
   }
 }
 
+test('R7: with no signing secret set at all, the sender still delivers, with a working unsubscribe link', () => withEnv({ ...ENV, LINK_SIGNING_SECRET: undefined, LINK_SIGNING_SECRETS_PREVIOUS: undefined }, async () => {
+  const db = setup('admin')
+  await queued(db, { emails: ['ann@example.com'] })
+  const cron = ENV.CRON_SECRET
+  const result = await withEnv({ CRON_SECRET: undefined }, async () => {
+    const response = await quiet(() => worker.GET(new Request('https://site.test/api/admin/messaging/process-scheduled')))
+    return response.json()
+  })
+  assert.equal(result.sent, 1, JSON.stringify(result))
+  const link = world.emails[0].html.match(/unsubscribe\?t=([A-Za-z0-9_.-]+)/)[1]
+  const { verifyUnsubscribeToken } = await import('@/lib/messaging/unsubscribe')
+  const verified = await withEnv({ CRON_SECRET: undefined }, () => verifyUnsubscribeToken(link))
+  assert.equal(verified?.e, 'ann@example.com')
+  assert.ok(cron)
+}))
+
 test('the sender delivers a published campaign once each, with an unsubscribe link, and closes it', () => withEnv(ENV, async () => {
   const db = setup('admin')
   await queued(db)

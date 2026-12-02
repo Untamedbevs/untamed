@@ -270,7 +270,7 @@ test('"Run now" runs the job\'s own handler, records it, and the system page sho
   assert.equal((await (await systemRoute.GET()).json()).canRunJobs, false, 'admins see the page but not the button')
 })))
 
-test('the health check says when jobs run in open mode, and when email links cannot be signed', () => quiet(() => withEnv({ NODE_ENV: 'production', CRON_SECRET: undefined, LINK_SIGNING_SECRET: 'x', ACCELPAY_API_TOKEN: 'token', ACCELPAY_WEBHOOK_SECRET: undefined }, async () => {
+test('the health check says when jobs run in open mode, and how email links are signed', () => quiet(() => withEnv({ NODE_ENV: 'production', CRON_SECRET: undefined, LINK_SIGNING_SECRET: 'x', ACCELPAY_API_TOKEN: 'token', ACCELPAY_WEBHOOK_SECRET: undefined }, async () => {
   const issues = configIssues()
   const openMode = issues.find((i) => /^CRON_SECRET not set: jobs running in open mode/.test(i.message))
   assert.ok(openMode)
@@ -282,7 +282,9 @@ test('the health check says when jobs run in open mode, and when email links can
 
   await withEnv({ LINK_SIGNING_SECRET: undefined, ACCELPAY_API_TOKEN: undefined }, () => {
     const worse = configIssues()
-    assert.equal(worse.find((i) => /cannot be signed/.test(i.message)).severity, 'critical')
+    // R7: links are then signed with a key derived from the service key, so email still works.
+    assert.equal(worse.some((i) => /cannot be signed/.test(i.message)), false)
+    assert.equal(worse.find((i) => /derived from SUPABASE_SERVICE_ROLE_KEY/.test(i.message)).severity, 'warning')
     assert.equal(worse.find((i) => /both unset/.test(i.message)).severity, 'critical')
   })
   await withEnv({ CRON_SECRET: SECRET }, () => {

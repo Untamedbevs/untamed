@@ -37,7 +37,7 @@ is described in docs/operations.md.
 |---|---|
 | `CRON_SECRET` | Vercel Cron's bearer token for scheduled jobs. Unset: open mode (a job runs only when due). |
 | `ACCELPAY_WEBHOOK_SECRET` | `?token=` on both AccelPay webhooks. Unset: deliveries are confirmed with AccelPay before crediting; shipment updates are not applied. |
-| `LINK_SIGNING_SECRET` | Signs email links. Falls back to `CRON_SECRET`. With neither, sign-up confirmation and unsubscribe emails cannot be sent. |
+| `LINK_SIGNING_SECRET` | Signs email links. Falls back to `CRON_SECRET`. With neither, a key derived from `SUPABASE_SERVICE_ROLE_KEY` signs them, so sign-up confirmation and unsubscribe emails still go out; links signed that way keep working after a secret is set, but stop working if the service role key is rotated. |
 | `LINK_SIGNING_SECRETS_PREVIOUS` | Old signing keys still accepted, comma-separated, so a rotation does not break links already sent. |
 | `IP_HASH_SECRET` | Keys the hashes of IP addresses. Falls back to `CRON_SECRET`. |
 | `DECK_SHARE_TOKEN` | Share link for `/pitch` and `/briefing` (`?token=`). Comma-separated, each at least 24 characters. Unset: signed-in staff only. |

@@ -29,7 +29,7 @@ None of these block a deploy. Each one makes something stricter or quieter.
 |---|---|
 | `CRON_SECRET` | Jobs require Vercel Cron's secret instead of running in open mode. Vercel sends it automatically once it is set. |
 | `ACCELPAY_WEBHOOK_SECRET` | Order and shipment deliveries are authenticated, so shipment updates are applied as they arrive and order deliveries no longer need a confirming call to AccelPay. **Order matters:** first re-register both AccelPay webhooks with `?token=<secret>` (`node scripts/accelpay/register-webhook.mjs`; the token is ignored while the app has no secret), then set the secret in Vercel, then redeploy. The other way round, deliveries are refused until the webhooks are re-registered (the hourly reconcile still picks up orders). |
-| `LINK_SIGNING_SECRET` | Email links are signed with their own key instead of `CRON_SECRET`. Put the current `CRON_SECRET` value in `LINK_SIGNING_SECRETS_PREVIOUS` at the same time so links already sent keep working. |
+| `LINK_SIGNING_SECRET` | Email links are signed with their own key instead of `CRON_SECRET` (or, with neither set, a key derived from `SUPABASE_SERVICE_ROLE_KEY`). Put the current `CRON_SECRET` value, if there is one, in `LINK_SIGNING_SECRETS_PREVIOUS` at the same time so links already sent keep working; links signed with the derived key keep working on their own. |
 | `CE_OPS_SECRET` | `/api/ops/health` and `/api/ops/snapshot` answer instead of returning 503. |
 | `IP_HASH_SECRET`, `DECK_SHARE_TOKEN`, `OPS_ALERT_RECIPIENTS`, `NOTIFY_*`, `EMAIL_POSTAL_ADDRESS` | See docs/settings.md. |
 

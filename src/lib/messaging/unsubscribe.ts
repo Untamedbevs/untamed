@@ -10,9 +10,14 @@
  *   LINK_SIGNING_SECRETS_PREVIOUS  comma-separated keys that still verify.
  *   CRON_SECRET                    always still verifies, so every link already
  *                                  sent keeps working.
+ *   (derived)                      with neither secret set, a key derived from
+ *                                  SUPABASE_SERVICE_ROLE_KEY signs them, so
+ *                                  sign-up and unsubscribe emails still go out.
+ *                                  It always verifies too.
  * Unsubscribe links never expire, so a key that signed real email must stay in
- * one of those three for as long as that email exists. To rotate CRON_SECRET,
- * first copy its current value into LINK_SIGNING_SECRETS_PREVIOUS.
+ * one of those for as long as that email exists. To rotate CRON_SECRET, first
+ * copy its current value into LINK_SIGNING_SECRETS_PREVIOUS. Links signed with
+ * the derived key stop working if the service role key is rotated.
  *
  * Unsubscribe payload: { e: email, c: campaignId|null, v: 1 }  (never expires;
  *   recipients may unsubscribe months later, and links already sent must work)
@@ -41,20 +46,32 @@ export interface ConfirmPayload {
 /** Permission-request links stay valid for 90 days. */
 const CONFIRM_TOKEN_TTL_SECONDS = 90 * 24 * 60 * 60
 
+/**
+ * A signing key for a deploy with neither secret set: an HMAC of a fixed label
+ * under SUPABASE_SERVICE_ROLE_KEY, which every deploy has. It is not the
+ * service key and does not reveal it. Empty when there is no service key.
+ */
+function derivedLinkKey(): string {
+  const service = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim()
+  if (!service) return ''
+  return createHmac('sha256', service).update('untamed:email-link-signing:v1').digest('base64url')
+}
+
 /** The key new links are signed with, and every key a link may have been signed with. */
 export function linkSigningKeys(): { signing: string; verifying: string[] } {
   const clean = (value: string | undefined) => value?.trim() || ''
   const current = clean(process.env.LINK_SIGNING_SECRET)
   const cron = clean(process.env.CRON_SECRET)
+  const derived = derivedLinkKey()
   const previous = (process.env.LINK_SIGNING_SECRETS_PREVIOUS || '')
     .split(',')
     .map((key) => key.trim())
     .filter(Boolean)
-  const signing = current || cron
+  const signing = current || cron || derived
   if (!signing) {
     throw new Error('LINK_SIGNING_SECRET (or CRON_SECRET) is required for email link signing')
   }
-  return { signing, verifying: [...new Set([signing, ...previous, cron].filter(Boolean))] }
+  return { signing, verifying: [...new Set([signing, ...previous, cron, derived].filter(Boolean))] }
 }
 
 function base64UrlEncode(buf: Buffer): string {

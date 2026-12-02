@@ -17,7 +17,7 @@ test('with only CRON_SECRET set, links are signed and verified as before', async
 })
 
 test('signing refuses to run with no key at all', async () => {
-  await withEnv(NONE, () => {
+  await withEnv({ ...NONE, SUPABASE_SERVICE_ROLE_KEY: undefined }, () => {
     assert.throws(() => signUnsubscribeToken('fan@example.com'), /LINK_SIGNING_SECRET/)
     assert.equal(verifyUnsubscribeToken('abc.def'), null)
   })
@@ -57,5 +57,25 @@ test('tampered tokens and tokens of the other kind are rejected', async () => {
     assert.equal(verifyConfirmToken(confirm).ok, true)
     assert.equal(verifyConfirmToken(unsub).ok, false, 'an unsubscribe token is not a confirm token')
     assert.equal(verifyUnsubscribeToken(confirm), null, 'a confirm token is not an unsubscribe token')
+  })
+})
+
+test('R7: with no signing secret set, links are signed with a key derived from the service key, and keep working once one is set', async () => {
+  const SERVICE = 'test-service-role-key'
+  const sent = await withEnv({ ...NONE, SUPABASE_SERVICE_ROLE_KEY: SERVICE }, () => {
+    const keys = linkSigningKeys()
+    assert.ok(keys.signing, 'emails can be sent')
+    assert.notEqual(keys.signing, SERVICE, 'the service key itself is never used as the signing key')
+    const token = signUnsubscribeToken('fan@example.com')
+    assert.ok(verifyUnsubscribeToken(token))
+    assert.equal(verifyConfirmToken(signConfirmToken('fan@example.com', null, 'consumer')).ok, true)
+    return token
+  })
+  await withEnv({ ...NONE, SUPABASE_SERVICE_ROLE_KEY: SERVICE, LINK_SIGNING_SECRET: 'new-link-secret', CRON_SECRET: 'cron' }, () => {
+    assert.equal(linkSigningKeys().signing, 'new-link-secret')
+    assert.ok(verifyUnsubscribeToken(sent), 'a link sent while no secret was set still works')
+  })
+  await withEnv({ ...NONE, SUPABASE_SERVICE_ROLE_KEY: 'another-project-key' }, () => {
+    assert.equal(verifyUnsubscribeToken(sent), null, 'and only for this project')
   })
 })
