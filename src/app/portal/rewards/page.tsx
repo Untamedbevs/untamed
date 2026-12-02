@@ -32,7 +32,6 @@ export interface PortalLoyaltyRedemption {
   reward_label: string
   points_cost: number
   status: 'pending' | 'fulfilled' | 'cancelled'
-  admin_notes: string | null
   fulfilled_at: string | null
   cancelled_at: string | null
   created_at: string
@@ -104,7 +103,8 @@ export default async function PortalRewardsPage() {
       .limit(50),
     supabase
       .from('loyalty_redemptions')
-      .select('*')
+      // Named columns: staff's admin_notes must not reach the member's browser.
+      .select('id, member_id, reward_slug, reward_label, points_cost, status, fulfilled_at, cancelled_at, created_at, updated_at')
       .eq('member_id', memberId)
       .order('created_at', { ascending: false })
       .limit(20),

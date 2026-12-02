@@ -1,17 +1,27 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { getSiteOrigin } from '@/lib/email/config'
 import { resolveMember } from '@/lib/auth/resolve-member'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { REWARDS } from '@/lib/loyalty/constants'
-import { sendAndLogEmail } from '@/lib/messaging/email-log'
-import { escapeHtml } from '@/lib/email/render'
 import { redeemReward } from '@/lib/rewards/ledger'
+import { MEMBER_PROGRAM_COLUMNS, type MemberProgramFields } from '@/lib/rewards/eligibility'
+import { redemptionRefusal } from '@/lib/rewards/redemption-rules'
+import { notifyStaffOfRedemption } from '@/lib/rewards/redemption-notice'
+import { settings } from '@/lib/settings'
+import { raiseOpsAlert, reportError } from '@/lib/ops/alerts'
 
 export const dynamic = 'force-dynamic'
 
 interface CreateBody {
   rewardSlug?: string
 }
+
+/**
+ * What a member may see of their own redemptions. `admin_notes` is staff's
+ * working note and stays out (RLS can't hide a column, so members are also
+ * denied direct table reads of it in migration 00045).
+ */
+const MEMBER_REDEMPTION_COLUMNS =
+  'id, reward_slug, reward_label, points_cost, status, fulfilled_at, cancelled_at, created_at, updated_at'
 
 // ---------------------------------------------------------------------------
 // GET /api/portal/redemptions — last 20 for the current member
@@ -29,19 +39,16 @@ export async function GET() {
     const admin = createAdminClient()
     const { data, error } = await admin
       .from('loyalty_redemptions')
-      .select('*')
+      .select(MEMBER_REDEMPTION_COLUMNS)
       .eq('member_id', member.loyaltyMember.id)
       .order('created_at', { ascending: false })
       .limit(20)
 
-    if (error) {
-      console.error('[portal/redemptions GET] Failed:', error)
-      return NextResponse.json({ error: error.message }, { status: 500 })
-    }
+    if (error) throw new Error(error.message)
 
     return NextResponse.json({ redemptions: data || [] })
   } catch (error) {
-    console.error('[portal/redemptions GET] Failed:', error)
+    await reportError('api/portal/redemptions GET', error)
     return NextResponse.json(
       { error: 'Failed to load redemptions' },
       { status: 500 }
@@ -51,6 +58,11 @@ export async function GET() {
 
 // ---------------------------------------------------------------------------
 // POST /api/portal/redemptions — redeem a catalog reward
+//
+// By default any member with enough points can redeem, as before. When
+// REWARDS_ELIGIBILITY_ENFORCED is on, the Pack Rewards rules apply here too:
+// current enrollment (21+, eligible state, current Program Rules, not a trade
+// account) and the yearly reward-value cap.
 // ---------------------------------------------------------------------------
 export async function POST(request: NextRequest) {
   try {
@@ -68,8 +80,8 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    const body = (await request.json()) as CreateBody
-    const rewardSlug = body.rewardSlug?.trim()
+    const body = (await request.json().catch(() => null)) as CreateBody | null
+    const rewardSlug = typeof body?.rewardSlug === 'string' ? body.rewardSlug.trim() : ''
     if (!rewardSlug) {
       return NextResponse.json({ error: 'rewardSlug is required' }, { status: 400 })
     }
@@ -83,18 +95,34 @@ export async function POST(request: NextRequest) {
     const admin = createAdminClient()
 
     // Refetch the member with admin client to read the freshest balance.
+    // (loyalty_members has no last_name column; selecting one made this
+    // lookup fail for every member, which read as "Member not found".)
     const { data: freshMember, error: memberErr } = await admin
       .from('loyalty_members')
-      .select('id, points_balance, email, first_name, last_name')
+      .select(`id, points_balance, email, first_name, ${MEMBER_PROGRAM_COLUMNS}`)
       .eq('id', member.loyaltyMember.id)
-      .single()
+      .maybeSingle()
 
-    if (memberErr || !freshMember) {
-      console.error('[portal/redemptions POST] Member fetch failed:', memberErr)
+    if (memberErr) throw new Error(`member lookup failed: ${memberErr.message}`)
+    if (!freshMember) {
       return NextResponse.json({ error: 'Member not found' }, { status: 404 })
     }
+    const program = freshMember as unknown as MemberProgramFields & {
+      id: string
+      points_balance: number | null
+      email: string
+      first_name: string | null
+    }
 
-    const currentBalance = freshMember.points_balance ?? 0
+    const enforced = settings.rewardsEligibilityEnforced()
+    if (enforced) {
+      const refusal = await redemptionRefusal(admin, program, reward)
+      if (refusal) {
+        return NextResponse.json({ error: refusal.error, message: refusal.message }, { status: refusal.status })
+      }
+    }
+
+    const currentBalance = program.points_balance ?? 0
     if (currentBalance < reward.pointsCost) {
       return NextResponse.json(
         {
@@ -107,12 +135,16 @@ export async function POST(request: NextRequest) {
 
     // Debit the points and record the redemption in one locked call: it reads
     // the balance under the lock, so it never overwrites a change landing at
-    // the same time, and it writes everything or nothing.
+    // the same time, and it writes everything or nothing. The retail value is
+    // recorded either way, so the yearly cap counts this redemption if the
+    // rules are switched on later.
     const redeemed = await redeemReward(admin, {
-      memberId: freshMember.id,
+      memberId: program.id,
       rewardSlug: reward.id,
       rewardLabel: reward.name,
       pointsCost: reward.pointsCost,
+      retailValueCents: reward.retailValueCents,
+      shipState: enforced ? program.residence_state : null,
     })
     if (redeemed === 'insufficient') {
       return NextResponse.json(
@@ -125,32 +157,32 @@ export async function POST(request: NextRequest) {
     }
     const { redemption, newBalance } = redeemed
 
-    // Notify staff (best-effort; never fail the redemption on email errors).
-    const memberName =
-      [freshMember.first_name, freshMember.last_name].filter(Boolean).join(' ') ||
-      freshMember.email
-    try {
-      await sendAndLogEmail({
-        fromAlias: 'loyalty',
-        to: 'loyalty@untamedbeverages.com',
-        subject: `New redemption: ${memberName} → ${reward.name}`,
-        html: `
-          <p><strong>${escapeHtml(memberName)}</strong> (${escapeHtml(String(freshMember.email))}) redeemed
-          <strong>${escapeHtml(reward.name)}</strong> for ${escapeHtml(String(reward.pointsCost))} points.</p>
-          <p>New balance: ${escapeHtml(String(newBalance))} points.</p>
-          <p>Redemption ID: ${escapeHtml(String(redemption.id))}</p>
-          <p>Manage in <a href="${getSiteOrigin()}/admin/loyalty">/admin/loyalty</a>.</p>
-        `,
-        text: `New redemption: ${memberName} (${freshMember.email}) redeemed ${reward.name} for ${reward.pointsCost} points. New balance: ${newBalance}. Redemption ID: ${redemption.id}.`,
-        loyaltyMemberId: freshMember.id,
+    // Tell staff. The redemption is saved whatever happens here, and shows in
+    // Admin -> Loyalty; if the email fails, raise an alert so it isn't missed.
+    const notified = await notifyStaffOfRedemption({
+      memberId: program.id,
+      memberName: program.first_name || program.email,
+      memberEmail: program.email,
+      rewardName: reward.name,
+      pointsCost: reward.pointsCost,
+      newBalance,
+      redemptionId: String(redemption.id),
+      shipState: enforced ? program.residence_state : null,
+    })
+    if (!notified) {
+      await raiseOpsAlert({
+        kind: 'other',
+        severity: 'warning',
+        scope: 'api/portal/redemptions',
+        message: `A member redeemed ${reward.name}, but the staff notification email failed. The redemption is waiting in Admin > Loyalty.`,
+        details: { redemptionId: redemption.id },
+        dedupeKey: `redemption-notice:${redemption.id}`,
       })
-    } catch (emailErr) {
-      console.warn('[portal/redemptions POST] Staff email failed:', emailErr)
     }
 
     return NextResponse.json({ redemption, newBalance })
   } catch (error) {
-    console.error('[portal/redemptions POST] Failed:', error)
+    await reportError('api/portal/redemptions POST', error)
     return NextResponse.json({ error: 'Redemption failed' }, { status: 500 })
   }
 }

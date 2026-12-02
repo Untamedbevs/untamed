@@ -1,3 +1,4 @@
+import { memberReceiptView } from '@/lib/receipts/member-view'
 import { NextRequest, NextResponse } from 'next/server'
 import { resolveMember } from '@/lib/auth/resolve-member'
 import { createAdminClient } from '@/lib/supabase/admin'
@@ -84,7 +85,7 @@ export async function GET() {
 
     if (error) {
       console.error('[portal/receipts GET] List failed:', error)
-      return NextResponse.json({ error: error.message }, { status: 500 })
+      return NextResponse.json({ error: 'Failed to load receipts' }, { status: 500 })
     }
 
     const receiptIds = (receipts || []).map((r) => r.id)
@@ -108,7 +109,7 @@ export async function GET() {
     }
 
     const enriched = (receipts || []).map((r) => ({
-      ...r,
+      ...memberReceiptView(r),
       assets: assetsByReceipt[r.id] || [],
     }))
 
@@ -223,10 +224,7 @@ export async function POST(request: NextRequest) {
 
     if (receiptError || !receipt) {
       console.error('[portal/receipts POST] Insert receipt failed:', receiptError)
-      return NextResponse.json(
-        { error: 'Failed to save receipt', details: receiptError?.message },
-        { status: 500 }
-      )
+      return NextResponse.json({ error: 'Failed to save receipt' }, { status: 500 })
     }
 
     const assetRows = orderedAssets.map((a, i) => ({
@@ -249,14 +247,7 @@ export async function POST(request: NextRequest) {
       console.error('[portal/receipts POST] Insert assets failed:', assetError)
       // Rollback the parent receipt so we don't leave an empty row.
       await admin.from('loyalty_receipts').delete().eq('id', receipt.id)
-      return NextResponse.json(
-        {
-          error: 'Failed to save receipt images',
-          details: assetError.message,
-          code: assetError.code,
-        },
-        { status: 500 }
-      )
+      return NextResponse.json({ error: 'Failed to save receipt images' }, { status: 500 })
     }
 
     return NextResponse.json({

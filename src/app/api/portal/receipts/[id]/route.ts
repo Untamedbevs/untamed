@@ -1,3 +1,4 @@
+import { memberReceiptView } from '@/lib/receipts/member-view'
 import { NextRequest, NextResponse } from 'next/server'
 import { DeleteObjectCommand } from '@aws-sdk/client-s3'
 import { resolveMember } from '@/lib/auth/resolve-member'
@@ -28,7 +29,8 @@ export async function GET(
     .maybeSingle()
 
   if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 })
+    console.error('[portal/receipts/:id GET] Lookup failed:', error.message)
+    return NextResponse.json({ error: 'Failed to load receipt' }, { status: 500 })
   }
   if (!receipt) {
     return NextResponse.json({ error: 'Not found' }, { status: 404 })
@@ -41,7 +43,7 @@ export async function GET(
     .order('display_order', { ascending: true })
 
   return NextResponse.json({
-    receipt: { ...receipt, assets: assets || [] },
+    receipt: { ...memberReceiptView(receipt), assets: assets || [] },
   })
 }
 

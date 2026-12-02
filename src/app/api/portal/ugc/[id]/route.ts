@@ -26,7 +26,8 @@ export async function GET(
     .maybeSingle()
 
   if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 })
+    console.error('[portal/ugc/:id GET] Lookup failed:', error.message)
+    return NextResponse.json({ error: 'Failed to load submission' }, { status: 500 })
   }
   if (!submission) {
     return NextResponse.json({ error: 'Not found' }, { status: 404 })

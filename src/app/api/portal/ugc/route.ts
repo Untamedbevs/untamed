@@ -148,7 +148,8 @@ export async function GET() {
       .limit(200)
 
     if (error) {
-      return NextResponse.json({ error: error.message }, { status: 500 })
+      console.error('[portal/ugc GET] List failed:', error.message)
+      return NextResponse.json({ error: 'Failed to load submissions' }, { status: 500 })
     }
 
     const submissionIds = (submissions || []).map((s) => s.id)
