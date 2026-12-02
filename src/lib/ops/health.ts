@@ -137,7 +137,7 @@ export function configIssues(env: NodeJS.ProcessEnv = process.env): ConfigIssue[
   const warning = (message: string) => issues.push({ severity: 'warning', message })
 
   if (!has('CRON_SECRET')) {
-    warning('CRON_SECRET not set: jobs running in open mode. Anyone can call a scheduled job, but it only runs when due (its minimum interval is enforced in the database), so it cannot be made to run more often than scheduled. Set CRON_SECRET in Vercel to require Vercel Cron.')
+    warning('CRON_SECRET not set: jobs running in open mode. Anyone can call a scheduled job, but each job runs at most once per slot of its schedule (claimed in the database), so it cannot be made to run early or more often than scheduled. Set CRON_SECRET in Vercel to require Vercel Cron.')
     if (!has('LINK_SIGNING_SECRET')) critical('Neither LINK_SIGNING_SECRET nor CRON_SECRET is set: email links (sign-up confirmation, unsubscribe, preferences) cannot be signed, so those emails fail.')
   }
   if (!has('ACCELPAY_WEBHOOK_SECRET')) {

@@ -35,18 +35,24 @@ None of these block a deploy. Each one makes something stricter or quieter.
 
 ### Open mode (a secret is not set)
 
-* **Scheduled jobs (`CRON_SECRET` unset).** Any call is accepted, but a job
-  runs only when it is due: the database (`cron_claim_run`, migration 00054)
-  checks the job's last successful run against a minimum interval just under
-  its schedule. Extra calls do nothing, so nobody can make a job run more often
-  than scheduled. A caller learns only whether the job ran.
+* **Scheduled jobs (`CRON_SECRET` unset).** Any call is accepted, but each job
+  runs at most once per slot of its own schedule (every minute, every 15
+  minutes, hourly at :00, daily at 14:00 UTC, ...). The slot is worked out from
+  the job's cron expression and claimed in Postgres (`cron_claim_slot`,
+  migration 00054), using the database's clock. A call can only claim a slot
+  whose time has come, so a call just before the scheduled time finds the
+  previous slot used and does nothing, and Vercel's scheduled call still runs
+  the job on time. A failed or cut-off run may be retried in its slot, at most
+  3 runs per slot. If the guard cannot be asked, the call gets 503 and nothing
+  runs. A caller learns only whether the job ran.
 * **AccelPay deliveries (`ACCELPAY_WEBHOOK_SECRET` unset).** Every delivery is
   stored. Nothing in it is believed: the sale it names is looked up at
   AccelPay with `ACCELPAY_API_TOKEN` and only AccelPay's own record is
   credited. Shipment updates are stored and not applied. If the API token is
   also missing, deliveries are stored for review and no points are credited.
 * **Run now.** A super admin can run any job by hand from Admin → System. It
-  needs no secret and is recorded with who started it.
+  needs no secret, neither checks nor uses up a schedule slot, and its start
+  and outcome are written to the staff audit log and to the job's run record.
 
 ## Migration history (Should-fix 6)
 

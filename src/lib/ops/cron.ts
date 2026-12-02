@@ -7,10 +7,12 @@
  * Who may run a job (lib/auth/cron-auth.ts):
  *   - a call carrying CRON_SECRET (Vercel Cron), as always;
  *   - a super admin pressing "Run now" in the admin (lib/ops/cron-manual.ts);
- *   - when CRON_SECRET is not set in production, any call, but only when the
- *     job is due. That is decided in the database from the job's last
- *     successful run and its `minIntervalSeconds`, so a call that is not from
- *     the schedule can at most stand in for the scheduled one.
+ *   - when CRON_SECRET is not set in production, any call, but each job runs
+ *     at most once per slot of its own schedule. The slot is worked out from
+ *     the job's cron expression and claimed in Postgres (cron_claim_slot,
+ *     migration 00054), so a call can only claim a slot whose time has come:
+ *     an early call finds the last slot already used and does nothing, and
+ *     Vercel's scheduled call still runs the job on time.
  *
  * `CRON_JOBS` is the list the watchdog checks: a job that has not finished
  * successfully within `staleAfterMinutes` raises a "has stopped running" alert.
@@ -21,7 +23,6 @@ import { cronAccess } from '@/lib/auth/cron-auth'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { dayKey, raiseOpsAlert } from '@/lib/ops/alerts'
 import { currentManualRun } from '@/lib/ops/cron-manual'
-import { takeRateLimit } from '@/lib/security/rate-limit'
 
 export interface CronJob {
   /** The name stored in cron_runs.job. */
@@ -31,72 +32,111 @@ export interface CronJob {
   schedule: string
   /** No successful run for this long means the job has stopped. */
   staleAfterMinutes: number
-  /**
-   * The least time between two runs when calls are not authenticated
-   * (CRON_SECRET unset). A little under the schedule's period, so the
-   * scheduled call itself is never refused for arriving a few seconds early.
-   */
-  minIntervalSeconds: number
-  /** Every route allows 60 s; an unreported run blocks the next open-mode run for this long. */
+  /** Every route allows 60 s; an unreported run holds its slot for this long. */
   maxRunSeconds: number
 }
 
 /** Keep in step with vercel.json (tests/ops.test.mjs checks that it is). */
 export const CRON_JOBS: CronJob[] = [
-  { job: 'messaging/process-scheduled', path: '/api/admin/messaging/process-scheduled', schedule: '* * * * *', staleAfterMinutes: 15, minIntervalSeconds: 45, maxRunSeconds: 90 },
-  { job: 'cron/reconcile-ugc', path: '/api/cron/reconcile-ugc', schedule: '*/2 * * * *', staleAfterMinutes: 20, minIntervalSeconds: 100, maxRunSeconds: 90 },
-  { job: 'cron/email-flows', path: '/api/cron/email-flows', schedule: '*/10 * * * *', staleAfterMinutes: 45, minIntervalSeconds: 540, maxRunSeconds: 90 },
-  { job: 'cron/gmail-sync', path: '/api/cron/gmail-sync', schedule: '*/10 * * * *', staleAfterMinutes: 45, minIntervalSeconds: 540, maxRunSeconds: 90 },
-  { job: 'cron/publish-scheduled', path: '/api/cron/publish-scheduled', schedule: '*/15 * * * *', staleAfterMinutes: 60, minIntervalSeconds: 840, maxRunSeconds: 90 },
-  { job: 'cron/outreach', path: '/api/cron/outreach', schedule: '*/15 * * * *', staleAfterMinutes: 60, minIntervalSeconds: 840, maxRunSeconds: 90 },
-  { job: 'cron/ops-watch', path: '/api/cron/ops-watch', schedule: '*/15 * * * *', staleAfterMinutes: 60, minIntervalSeconds: 840, maxRunSeconds: 90 },
-  { job: 'cron/reconcile-orders', path: '/api/cron/reconcile-orders', schedule: '0 * * * *', staleAfterMinutes: 180, minIntervalSeconds: 3300, maxRunSeconds: 90 },
-  { job: 'cron/email-daily', path: '/api/cron/email-daily', schedule: '0 14 * * *', staleAfterMinutes: 26 * 60, minIntervalSeconds: 23 * 3600, maxRunSeconds: 90 },
+  { job: 'messaging/process-scheduled', path: '/api/admin/messaging/process-scheduled', schedule: '* * * * *', staleAfterMinutes: 15, maxRunSeconds: 90 },
+  { job: 'cron/reconcile-ugc', path: '/api/cron/reconcile-ugc', schedule: '*/2 * * * *', staleAfterMinutes: 20, maxRunSeconds: 90 },
+  { job: 'cron/email-flows', path: '/api/cron/email-flows', schedule: '*/10 * * * *', staleAfterMinutes: 45, maxRunSeconds: 90 },
+  { job: 'cron/gmail-sync', path: '/api/cron/gmail-sync', schedule: '*/10 * * * *', staleAfterMinutes: 45, maxRunSeconds: 90 },
+  { job: 'cron/publish-scheduled', path: '/api/cron/publish-scheduled', schedule: '*/15 * * * *', staleAfterMinutes: 60, maxRunSeconds: 90 },
+  { job: 'cron/outreach', path: '/api/cron/outreach', schedule: '*/15 * * * *', staleAfterMinutes: 60, maxRunSeconds: 90 },
+  { job: 'cron/ops-watch', path: '/api/cron/ops-watch', schedule: '*/15 * * * *', staleAfterMinutes: 60, maxRunSeconds: 90 },
+  { job: 'cron/reconcile-orders', path: '/api/cron/reconcile-orders', schedule: '0 * * * *', staleAfterMinutes: 180, maxRunSeconds: 90 },
+  { job: 'cron/email-daily', path: '/api/cron/email-daily', schedule: '0 14 * * *', staleAfterMinutes: 26 * 60, maxRunSeconds: 90 },
 ]
 
-/** The schedule's period in seconds, for the simple patterns vercel.json uses. */
-export function schedulePeriodSeconds(schedule: string): number {
-  const [minute, hour] = schedule.trim().split(/\s+/)
-  if (minute === '*') return 60
-  const everyN = /^\*\/(\d+)$/.exec(minute)
-  if (everyN) return Number(everyN[1]) * 60
-  if (hour === '*') return 3600
-  return 86400
+/** Runs allowed in one slot when the earlier ones failed or were cut off. */
+export const MAX_ATTEMPTS_PER_SLOT = 3
+
+/**
+ * A schedule as slots: one every `periodSeconds`, starting `offsetSeconds`
+ * after the period boundary (UTC, as Vercel Cron runs). Covers the forms
+ * vercel.json uses: every minute, every N minutes (N dividing 60), at a given
+ * minute every hour, and at a given time every day. Anything else throws, so
+ * a new schedule cannot silently get the wrong slots (a test parses them all).
+ */
+export interface ScheduleSlots {
+  periodSeconds: number
+  offsetSeconds: number
+}
+
+export function scheduleSlots(schedule: string): ScheduleSlots {
+  const fields = schedule.trim().split(/\s+/)
+  if (fields.length !== 5) throw new Error(`unsupported cron schedule: ${schedule}`)
+  const [minute, hour, dayOfMonth, month, dayOfWeek] = fields
+  if (dayOfMonth !== '*' || month !== '*' || dayOfWeek !== '*') throw new Error(`unsupported cron schedule: ${schedule}`)
+  const number = (value: string, max: number) => (/^\d+$/.test(value) && Number(value) <= max ? Number(value) : null)
+
+  if (hour === '*') {
+    if (minute === '*') return { periodSeconds: 60, offsetSeconds: 0 }
+    const every = /^\*\/(\d+)$/.exec(minute)
+    if (every && Number(every[1]) >= 1 && 60 % Number(every[1]) === 0) return { periodSeconds: Number(every[1]) * 60, offsetSeconds: 0 }
+    const at = number(minute, 59)
+    if (at !== null) return { periodSeconds: 3600, offsetSeconds: at * 60 }
+  } else {
+    const h = number(hour, 23)
+    const m = number(minute, 59)
+    if (h !== null && m !== null) return { periodSeconds: 86400, offsetSeconds: h * 3600 + m * 60 }
+  }
+  throw new Error(`unsupported cron schedule: ${schedule}`)
+}
+
+/** The start of the slot `at` falls in. */
+export function slotStart(slots: ScheduleSlots, at: number): Date {
+  const seconds = Math.floor((at / 1000 - slots.offsetSeconds) / slots.periodSeconds) * slots.periodSeconds + slots.offsetSeconds
+  return new Date(seconds * 1000)
 }
 
 /** What an unauthenticated call learns: that it was received, nothing about the job. */
 const OPEN_NOT_DUE = { ok: true, ran: false }
 
 type OpenClaim =
-  /** Due, and recorded as started (the id is the cron_runs row), or gated another way (no row yet). */
-  | { due: true; runId: number | null }
-  | { due: false }
-  /** The database could not be asked, so the interval cannot be enforced. */
-  | { due: 'unknown' }
+  /** This call holds the current slot. `runId` is the cron_runs row it was recorded in (null on the fallback). */
+  | { claimed: true; runId: number | null }
+  | { claimed: false }
+  /** The shared guard could not be asked, so a run cannot be bounded: refuse. */
+  | { claimed: 'unavailable' }
+
+const MISSING_FUNCTION = new Set(['PGRST202', '42883'])
 
 /**
- * Decide in the database whether an unauthenticated call may start this job.
- * Uses cron_claim_run (migration 00054). Before that migration is applied it
- * falls back to the shared rate limiter, which has been live since 00042: one
- * run per interval, counted per attempt rather than from the last success.
+ * Claim the current slot of this job's schedule for an unauthenticated call.
+ *
+ * Uses cron_claim_slot (migration 00054), which takes the time from the
+ * database. Before that migration is applied the shared rate limiter
+ * (rate_limit_take, live since 00042) stands in: one run per slot, keyed by
+ * the slot's start, with no retries. If neither can be asked, nothing runs.
  */
-async function claimOpenRun(definition: CronJob): Promise<OpenClaim> {
+async function claimOpenSlot(definition: CronJob): Promise<OpenClaim> {
+  const slots = scheduleSlots(definition.schedule)
+  const admin = createAdminClient()
   try {
-    const { data, error } = await createAdminClient().rpc('cron_claim_run', {
+    const { data, error } = await admin.rpc('cron_claim_slot', {
       p_job: definition.job,
-      p_min_interval_seconds: definition.minIntervalSeconds,
+      p_period_seconds: slots.periodSeconds,
+      p_offset_seconds: slots.offsetSeconds,
+      p_max_attempts: MAX_ATTEMPTS_PER_SLOT,
       p_running_grace_seconds: definition.maxRunSeconds,
     })
-    if (!error) return data === null || data === undefined ? { due: false } : { due: true, runId: Number(data) }
-    if (error.code !== 'PGRST202' && error.code !== '42883' && error.code !== '42P01') return { due: 'unknown' }
+    if (!error) return data === null || data === undefined ? { claimed: false } : { claimed: true, runId: Number(data) }
+    if (!MISSING_FUNCTION.has(error.code ?? '')) return { claimed: 'unavailable' }
+
+    const slot = slotStart(slots, Date.now()).toISOString()
+    const fallback = await admin.rpc('rate_limit_take', {
+      p_bucket: 'cron:slot',
+      p_key: `${definition.job}@${slot}`,
+      p_limit: 1,
+      p_window_seconds: slots.periodSeconds,
+    })
+    if (fallback.error) return { claimed: 'unavailable' }
+    return fallback.data === false ? { claimed: false } : { claimed: true, runId: null }
   } catch {
-    return { due: 'unknown' }
+    return { claimed: 'unavailable' }
   }
-  const allowed = await takeRateLimit(
-    { bucket: 'cron:open', limit: 1, windowSeconds: definition.minIntervalSeconds },
-    definition.job
-  )
-  return allowed ? { due: true, runId: null } : { due: false }
 }
 
 type CronResult = NextResponse | Record<string, unknown>
@@ -143,17 +183,17 @@ export async function runCron(job: string, request: Request, handler: () => Prom
   let claimedRunId: number | null | undefined
   if (access === 'open') {
     const definition = CRON_JOBS.find((entry) => entry.job === job)
-    // An unknown job has no interval to hold it to, and a query string could
+    // An unknown job has no schedule to hold it to, and a query string could
     // steer a job (a lookback window, say): neither is accepted unauthenticated.
     if (!definition || new URL(request.url).search) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
-    const claim = await claimOpenRun(definition)
-    if (claim.due === 'unknown') {
-      // Not able to enforce the interval: do not run.
+    const claim = await claimOpenSlot(definition)
+    if (claim.claimed === 'unavailable') {
+      // The shared guard cannot be asked, so a run could not be bounded: do not run.
       return NextResponse.json({ error: 'Unavailable' }, { status: 503 })
     }
-    if (!claim.due) return NextResponse.json(OPEN_NOT_DUE)
+    if (!claim.claimed) return NextResponse.json(OPEN_NOT_DUE)
     claimedRunId = claim.runId
   }
 

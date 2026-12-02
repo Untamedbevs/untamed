@@ -51,7 +51,9 @@ function isSameOrigin(request: NextRequest): boolean {
  * button on /admin/system is shown to no one else. The run goes through the
  * job's own handler and the usual cron wrapper, so it is recorded in
  * cron_runs (with who started it) and alerts like any other run. It does not
- * need CRON_SECRET and is not held to the open-mode interval.
+ * need CRON_SECRET, and it neither checks nor uses up the open-mode schedule
+ * slot, so a manual run never stops the scheduled one. Both the start and the
+ * outcome go in the staff audit log.
  */
 export async function POST(request: NextRequest) {
   if (!isSameOrigin(request)) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
@@ -65,15 +67,13 @@ export async function POST(request: NextRequest) {
   const load = HANDLERS[job]
   if (!definition || !load) return NextResponse.json({ error: 'Unknown job' }, { status: 400 })
 
+  // Logged before the run too, so a run that never finishes still leaves a record.
   await logStaffAction(staff.id, 'cron.run_now', 'cron_job', job)
   const route = await load()
   const startedAt = Date.now()
   const response = await runManually({ staffId: staff.id }, () => route.GET(new NextRequest(new URL(definition.path, request.nextUrl.origin))))
   const summary = await response.clone().json().catch(() => null)
-  return NextResponse.json({
-    ok: response.status < 400,
-    status: response.status,
-    durationMs: Date.now() - startedAt,
-    summary,
-  })
+  const result = { ok: response.status < 400, status: response.status, durationMs: Date.now() - startedAt }
+  await logStaffAction(staff.id, 'cron.run_now.finished', 'cron_job', job, result)
+  return NextResponse.json({ ...result, summary })
 }

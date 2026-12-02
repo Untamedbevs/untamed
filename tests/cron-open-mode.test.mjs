@@ -1,11 +1,12 @@
 // Scheduled jobs when CRON_SECRET may be missing in production (Eric, 2026-12-01): with the secret set
-// it is required; without it a job runs only when due, enforced in the database, so an extra call is
-// a no-op. A developer can also run any job by hand from the admin.
+// it is required; without it each job runs at most once per slot of its own schedule, claimed in
+// Postgres, so an early call can neither run the job early nor take the scheduled call's slot (the
+// lesson from the Crazy Seal review). A developer can also run any job by hand from the admin.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { resetWorld, withEnv, world } from './world.mjs'
 
-const { runCron, CRON_JOBS, schedulePeriodSeconds } = await import('@/lib/ops/cron')
+const { runCron, CRON_JOBS, scheduleSlots, slotStart, MAX_ATTEMPTS_PER_SLOT } = await import('@/lib/ops/cron')
 const { runManually } = await import('@/lib/ops/cron-manual')
 const { configIssues } = await import('@/lib/ops/health')
 const runNow = await import('@/app/api/admin/system/cron/route')
@@ -21,20 +22,25 @@ const quiet = async (fn) => {
   try { return await fn() } finally { Object.assign(console, { warn, error, log }) }
 }
 const open = (fn) => quiet(() => withEnv({ NODE_ENV: 'production', CRON_SECRET: undefined, LINK_SIGNING_SECRET: 'link-secret' }, fn))
+const at = (iso) => Date.parse(iso)
 
-/** cron_claim_run (migration 00054) as the database implements it; the real SQL is in supabase/tests/cron-open-mode-00054.test.mjs. */
+/**
+ * cron_claim_slot (migration 00054) as the database implements it, on a clock the test controls
+ * (db.clock). The real SQL is checked in supabase/tests/cron-open-mode-00054.test.mjs.
+ */
 function installClaim(db) {
   db.claims = []
-  db.functions.cron_claim_run = (fake, { p_job, p_min_interval_seconds, p_running_grace_seconds }) => {
+  db.clock = Date.now()
+  db.functions.cron_claim_slot = (fake, { p_job, p_period_seconds, p_offset_seconds, p_max_attempts, p_running_grace_seconds }) => {
     db.claims.push(p_job)
-    const now = Date.now()
-    const runs = fake.rows('cron_runs').filter((r) => r.job === p_job)
-    const age = (r) => (now - new Date(r.started_at).getTime()) / 1000
-    if (runs.some((r) => r.ok === true && age(r) < p_min_interval_seconds)) return null
-    if (runs.some((r) => r.ok == null && age(r) < p_running_grace_seconds)) return null
-    if (runs.some((r) => r.ok === false && age(r) < Math.min(p_min_interval_seconds, 60))) return null
+    const now = db.clock
+    const slot = new Date((Math.floor((now / 1000 - p_offset_seconds) / p_period_seconds) * p_period_seconds + p_offset_seconds) * 1000).toISOString()
+    const inSlot = fake.rows('cron_runs').filter((r) => r.job === p_job && r.slot_start === slot)
+    if (inSlot.some((r) => r.ok === true)) return null
+    if (inSlot.some((r) => r.ok == null && now - Date.parse(r.started_at) < p_running_grace_seconds * 1000)) return null
+    if (inSlot.length >= p_max_attempts) return null
     const id = fake.rows('cron_runs').length + 1
-    fake.rows('cron_runs').push({ id, job: p_job, started_at: new Date(now).toISOString(), ok: null })
+    fake.rows('cron_runs').push({ id, job: p_job, slot_start: slot, slot_attempt: inSlot.length + 1, started_at: new Date(now).toISOString(), ok: null })
     return id
   }
   return db
@@ -44,89 +50,135 @@ function setup(tables = {}) {
   db.functions.ops_record_alert = () => [{ alert_id: 'a', is_new: false }]
   // cron_runs.started_at defaults to now() in the database.
   db.hooks.after.push((event) => {
-    if (event.table === 'cron_runs' && event.op === 'insert') for (const row of db.tables.cron_runs) row.started_at ??= new Date().toISOString()
+    if (event.table === 'cron_runs' && event.op === 'insert') for (const row of db.tables.cron_runs) row.started_at ??= new Date(db.clock ?? Date.now()).toISOString()
   })
   return installClaim(db)
 }
-const ago = (seconds) => new Date(Date.now() - seconds * 1000).toISOString()
+/** Call a job in open mode at a given moment, as a scheduler or an outsider would. */
+async function callAt(db, job, iso, handler) {
+  db.clock = at(iso)
+  const response = await runCron(job, call(undefined, CRON_JOBS.find((j) => j.job === job).path), handler)
+  return (await response.json()).ran
+}
 
-test('every job has a minimum interval just under its schedule and a run allowance', () => {
-  for (const job of CRON_JOBS) {
-    const period = schedulePeriodSeconds(job.schedule)
-    assert.ok(job.minIntervalSeconds < period, `${job.job}: the scheduled call itself must never be refused`)
-    assert.ok(job.minIntervalSeconds >= period * 0.7, `${job.job}: an extra call must not be able to double the rate`)
-    assert.ok(job.maxRunSeconds >= 60, `${job.job}: covers the 60-second route limit`)
+test('every job\'s schedule turns into slots, and an unsupported schedule is refused rather than guessed', () => {
+  for (const job of CRON_JOBS) assert.doesNotThrow(() => scheduleSlots(job.schedule), job.job)
+  assert.deepEqual(scheduleSlots('* * * * *'), { periodSeconds: 60, offsetSeconds: 0 })
+  assert.deepEqual(scheduleSlots('*/15 * * * *'), { periodSeconds: 900, offsetSeconds: 0 })
+  assert.deepEqual(scheduleSlots('0 * * * *'), { periodSeconds: 3600, offsetSeconds: 0 })
+  assert.deepEqual(scheduleSlots('30 * * * *'), { periodSeconds: 3600, offsetSeconds: 1800 })
+  assert.deepEqual(scheduleSlots('0 14 * * *'), { periodSeconds: 86400, offsetSeconds: 50400 })
+  for (const bad of ['0 14 * * 1', '*/7 * * * *', '5,10 * * * *', '0 */2 * * *', '61 * * * *', '* * * *']) {
+    assert.throws(() => scheduleSlots(bad), /unsupported/, bad)
   }
-  assert.deepEqual(['* * * * *', '*/2 * * * *', '*/15 * * * *', '0 * * * *', '0 14 * * *'].map(schedulePeriodSeconds), [60, 120, 900, 3600, 86400])
+  const daily = scheduleSlots('0 14 * * *')
+  assert.equal(slotStart(daily, at('2026-12-01T13:59:00Z')).toISOString(), '2026-11-30T14:00:00.000Z', 'before 14:00 is still yesterday\'s slot')
+  assert.equal(slotStart(daily, at('2026-12-01T14:00:00Z')).toISOString(), '2026-12-01T14:00:00.000Z')
+  assert.equal(MAX_ATTEMPTS_PER_SLOT, 3)
 })
 
-test('open mode: the first call when due runs the job; extra calls are a no-op until the interval passes', () => open(async () => {
+test('an early call can neither run an hourly job early nor take the scheduled call\'s slot', () => open(async () => {
   const db = setup()
   let runs = 0
-  const job = async () => { runs++; return { checked: 9, secretDetail: 'never shown to an open caller' } }
-
-  const first = await runCron(JOB, call(), job)
-  assert.equal(first.status, 200)
-  assert.deepEqual(await first.json(), { ok: true, ran: true }, 'an unauthenticated caller learns nothing about the job')
-  assert.equal(runs, 1)
-  assert.equal(db.tables.cron_runs[0].ok, true)
-  assert.deepEqual(db.tables.cron_runs[0].summary, { checked: 9, secretDetail: 'never shown to an open caller' }, 'the full summary is still recorded')
-
-  for (let i = 0; i < 5; i++) {
-    const extra = await runCron(JOB, call('Bearer guess'), job)
-    assert.deepEqual(await extra.json(), { ok: true, ran: false })
-  }
-  assert.equal(runs, 1, 'five extra calls did nothing')
-  assert.equal(db.tables.cron_runs.length, 1)
-
-  const interval = CRON_JOBS.find((j) => j.job === JOB).minIntervalSeconds
-  db.tables.cron_runs[0].started_at = ago(interval + 1)
-  assert.deepEqual(await (await runCron(JOB, call(), job)).json(), { ok: true, ran: true })
-  assert.equal(runs, 2, 'due again: the next scheduled call runs it')
+  const job = async () => { runs++; return { reconciled: 1 } }
+  assert.equal(await callAt(db, 'cron/reconcile-orders', '2026-12-01T12:00:04Z', job), true, 'the 12:00 scheduled call runs')
+  assert.equal(await callAt(db, 'cron/reconcile-orders', '2026-12-01T12:56:00Z', job), false, 'a call at 12:56 does nothing (an interval guard would have run it here)')
+  assert.equal(await callAt(db, 'cron/reconcile-orders', '2026-12-01T12:59:59Z', job), false)
+  assert.equal(await callAt(db, 'cron/reconcile-orders', '2026-12-01T13:00:02Z', job), true, 'so the 13:00 scheduled call still runs on time')
+  assert.equal(runs, 2)
+  assert.deepEqual(db.tables.cron_runs.map((r) => r.slot_start), ['2026-12-01T12:00:00.000Z', '2026-12-01T13:00:00.000Z'])
 }))
 
-test('open mode: a run in progress or one that just failed holds the job too', () => open(async () => {
-  const db = setup({ cron_runs: [{ id: 1, job: JOB, started_at: ago(10), ok: null }] })
+test('the every-minute sender runs once a minute however often it is called', () => open(async () => {
+  const db = setup()
   let runs = 0
-  await runCron(JOB, call(), async () => { runs++; return {} })
-  assert.equal(runs, 0, 'still running')
-  db.tables.cron_runs[0] = { id: 1, job: JOB, started_at: ago(200), ok: null }
-  await runCron(JOB, call(), async () => { runs++; return {} })
-  assert.equal(runs, 1, 'a run that never reported is not waited on for ever')
-
-  const failing = setup({ cron_runs: [{ id: 1, job: JOB, started_at: ago(5), ok: false }] })
-  await runCron(JOB, call(), async () => { runs++; return {} })
-  assert.equal(runs, 1, 'a failing job cannot be hammered')
-  failing.tables.cron_runs[0].started_at = ago(61)
-  await runCron(JOB, call(), async () => { runs++; return {} })
+  const job = async () => { runs++; return {} }
+  for (const second of ['00:30', '00:31', '00:59']) await callAt(db, 'messaging/process-scheduled', `2026-12-01T10:${second}Z`, job)
+  assert.equal(runs, 1)
+  await callAt(db, 'messaging/process-scheduled', '2026-12-01T10:01:00Z', job)
   assert.equal(runs, 2)
 }))
 
-test('open mode: a query string, an unknown job, or a database that cannot be asked never runs anything', () => open(async () => {
+test('a daily job: a call just before its time catches up an unused earlier slot at most, never today\'s', () => open(async () => {
+  const db = setup()
+  let runs = 0
+  const job = async () => { runs++; return {} }
+  assert.equal(await callAt(db, 'cron/email-daily', '2026-12-01T13:59:00Z', job), true, 'yesterday\'s slot was never used')
+  assert.equal(await callAt(db, 'cron/email-daily', '2026-12-01T13:59:30Z', job), false)
+  assert.equal(await callAt(db, 'cron/email-daily', '2026-12-01T14:00:05Z', job), true, 'today\'s 14:00 run is untouched')
+  assert.equal(await callAt(db, 'cron/email-daily', '2026-12-01T20:00:00Z', job), false)
+  assert.equal(runs, 2)
+  assert.deepEqual(db.tables.cron_runs.map((r) => r.slot_start), ['2026-11-30T14:00:00.000Z', '2026-12-01T14:00:00.000Z'])
+}))
+
+test('a failed or cut-off run may be retried inside its slot, a bounded number of times', () => open(async () => {
+  const db = setup()
+  let tries = 0
+  const failing = async () => { tries++; throw new Error('AccelPay sales fetch failed (500)') }
+  for (const minute of ['00:05', '05:00', '10:00', '15:00', '30:00']) await callAt(db, 'cron/reconcile-orders', `2026-12-01T12:${minute}Z`, failing)
+  assert.equal(tries, MAX_ATTEMPTS_PER_SLOT, 'three attempts, then the slot is closed')
+  assert.deepEqual(db.tables.cron_runs.map((r) => [r.slot_attempt, r.ok]), [[1, false], [2, false], [3, false]])
+  assert.equal(await callAt(db, 'cron/reconcile-orders', '2026-12-01T13:00:01Z', async () => ({})), true, 'the next slot starts fresh')
+
+  const running = setup()
+  running.tables.cron_runs.push({ id: 1, job: JOB, slot_start: '2026-12-01T12:00:00.000Z', slot_attempt: 1, started_at: '2026-12-01T12:00:02.000Z', ok: null })
+  let runs = 0
+  assert.equal(await callAt(running, JOB, '2026-12-01T12:01:00Z', async () => { runs++; return {} }), false, 'still running')
+  assert.equal(await callAt(running, JOB, '2026-12-01T12:02:00Z', async () => { runs++; return {} }), true, 'cut off after 90 s: retried')
+  assert.equal(runs, 1)
+}))
+
+test('open mode: an outsider learns only whether the job ran; the full result is still recorded', () => open(async () => {
+  const db = setup()
+  const response = await callAt(db, JOB, '2026-12-01T12:00:10Z', async () => ({ checked: 9, detail: 'never shown to an open caller' }))
+  assert.equal(response, true)
+  db.clock = at('2026-12-01T12:15:10Z')
+  const body = await (await runCron(JOB, call(), async () => ({ checked: 9, detail: 'x' }))).json()
+  assert.deepEqual(body, { ok: true, ran: true })
+  assert.deepEqual(db.tables.cron_runs[0].summary, { checked: 9, detail: 'never shown to an open caller' })
+}))
+
+test('open mode: a query string, an unknown job, or a guard that cannot be asked never runs anything', () => open(async () => {
   const db = setup()
   let runs = 0
   const job = async () => { runs++; return {} }
   assert.equal((await runCron('cron/reconcile-orders', call(undefined, '/api/cron/reconcile-orders?hours=9999'), job)).status, 401, 'cannot steer the lookback window')
   assert.equal((await runCron('cron/not-in-the-list', call(), job)).status, 401)
-  db.functions.cron_claim_run = () => { throw Object.assign(new Error('connection lost'), { code: '08006' }) }
+  db.functions.cron_claim_slot = () => { throw Object.assign(new Error('connection lost'), { code: '08006' }) }
   assert.equal((await runCron(JOB, call(), job)).status, 503)
   assert.equal(runs, 0)
   assert.deepEqual(db.tables.cron_runs, [])
 }))
 
-test('open mode before migration 00054: the shared rate limiter holds each job to one run per interval', () => open(async () => {
+test('before migration 00054: the shared rate limiter claims one run per slot; if it cannot be asked, 503', () => open(async () => {
   const db = setup()
-  db.functions.cron_claim_run = () => { throw Object.assign(new Error('Could not find the function'), { code: 'PGRST202' }) }
-  const taken = []
-  db.functions.rate_limit_take = (fake, args) => { taken.push(args); return taken.length === 1 }
+  db.functions.cron_claim_slot = () => { throw Object.assign(new Error('Could not find the function'), { code: 'PGRST202' }) }
+  const taken = new Map()
+  db.functions.rate_limit_take = (fake, args) => {
+    const key = `${args.p_bucket}|${args.p_key}`
+    taken.set(key, (taken.get(key) ?? 0) + 1)
+    return taken.get(key) <= args.p_limit
+  }
   let runs = 0
-  await runCron(JOB, call(), async () => { runs++; return {} })
-  await runCron(JOB, call(), async () => { runs++; return {} })
-  assert.equal(runs, 1)
-  assert.deepEqual([taken[0].p_bucket, taken[0].p_limit, taken[0].p_window_seconds], ['cron:open', 1, CRON_JOBS.find((j) => j.job === JOB).minIntervalSeconds])
+  const job = async () => { runs++; return {} }
+  const realNow = Date.now
+  try {
+    Date.now = () => at('2026-12-01T12:00:30Z')
+    await runCron(JOB, call(), job)
+    await runCron(JOB, call(), job)
+    assert.equal(runs, 1)
+    Date.now = () => at('2026-12-01T12:15:01Z')
+    await runCron(JOB, call(), job)
+    assert.equal(runs, 2, 'the next slot is a new key')
+    assert.deepEqual([...taken.keys()], ['cron:slot|cron/ops-watch@2026-12-01T12:00:00.000Z', 'cron:slot|cron/ops-watch@2026-12-01T12:15:00.000Z'])
+  } finally {
+    Date.now = realNow
+  }
+  db.functions.rate_limit_take = () => { throw Object.assign(new Error('connection lost'), { code: '08006' }) }
+  assert.equal((await runCron(JOB, call(), job)).status, 503, 'no per-instance fallback: a run must be bounded by the shared guard')
 }))
 
-test('with the secret set it is required, and the interval gate is not used', () => quiet(() => withEnv({ NODE_ENV: 'production', CRON_SECRET: SECRET }, async () => {
+test('with the secret set it is required, and slots are not used', () => quiet(() => withEnv({ NODE_ENV: 'production', CRON_SECRET: SECRET }, async () => {
   const db = setup()
   let runs = 0
   const job = async () => { runs++; return { sent: 3 } }
@@ -135,20 +187,24 @@ test('with the secret set it is required, and the interval gate is not used', ()
   const ok = await runCron(JOB, call(`Bearer ${SECRET}`), job)
   assert.deepEqual(await ok.json(), { sent: 3 }, 'Vercel Cron sees the full result, as before')
   await runCron(JOB, call(`Bearer ${SECRET}`), job)
-  assert.equal(runs, 2, 'an authenticated caller is not held to the interval')
+  assert.equal(runs, 2)
   assert.deepEqual(db.claims, [])
 })))
 
-test('a run started by hand needs no secret, skips the interval and records who started it', () => quiet(() => withEnv({ NODE_ENV: 'production', CRON_SECRET: SECRET }, async () => {
-  const db = setup({ cron_runs: [{ id: 1, job: JOB, started_at: ago(5), ok: true }] })
+test('a run started by hand ignores slots, does not use one up, and records who started it', () => open(async () => {
+  const db = setup()
+  assert.equal(await callAt(db, JOB, '2026-12-01T12:00:05Z', async () => ({})), true)
   const response = await runManually({ staffId: 'staff-1' }, () => runCron(JOB, call(), async () => ({ checked: 1 })))
-  assert.equal(response.status, 200)
-  const run = db.tables.cron_runs.find((r) => r.id !== 1)
-  assert.equal(run.ok, true)
-  assert.equal(run.summary.startedBy, 'staff:staff-1')
-  // The context exists only inside runManually: a later ordinary call is back to needing the secret.
-  assert.equal((await runCron(JOB, call(), async () => ({}))).status, 401)
-})))
+  assert.equal(response.status, 200, 'the slot was already used; a manual run goes ahead anyway')
+  const manual = db.tables.cron_runs.find((r) => r.summary?.startedBy)
+  assert.equal(manual.summary.startedBy, 'staff:staff-1')
+  assert.equal(manual.slot_start, undefined, 'it claims no slot')
+  assert.deepEqual(db.claims, [JOB], 'and never asked for one')
+
+  const fresh = setup()
+  await runManually({ staffId: 'staff-1' }, () => runCron(JOB, call(), async () => ({})))
+  assert.equal(await callAt(fresh, JOB, '2026-12-01T12:00:05Z', async () => ({})), true, 'the scheduled run after a manual one still happens')
+}))
 
 // ---------------------------------------------------------------------------
 // "Run now" in the admin
@@ -199,7 +255,10 @@ test('"Run now" runs the job\'s own handler, records it, and the system page sho
   assert.equal(typeof body.durationMs, 'number')
   const [run] = db.tables.cron_runs
   assert.deepEqual([run.job, run.ok, run.summary.startedBy], [JOB, true, 'staff:staff-1'])
-  assert.ok(db.tables.staff_audit_log.some((row) => row.action === 'cron.run_now'))
+  const audit = db.tables.staff_audit_log.filter((row) => row.entity_id === JOB)
+  assert.deepEqual(audit.map((row) => row.action), ['cron.run_now', 'cron.run_now.finished'], 'the start and the outcome are both audited')
+  assert.equal(audit[1].details.ok, true)
+  assert.equal(audit[1].staff_id, 'staff-1')
 
   const page = await (await systemRoute.GET()).json()
   assert.equal(page.canRunJobs, true)

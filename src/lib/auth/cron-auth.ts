@@ -8,11 +8,11 @@ import { isDeployedBuild, secretsMatch } from '@/lib/auth/shared-secret'
  *   denied  CRON_SECRET is set and the call does not carry it. Refused.
  *   open    CRON_SECRET is not set on a deployed build. The call is not
  *           trusted, but refusing every call would stop email sending and
- *           order reconciling. So the job may still run, only when it is due:
- *           the database decides that from its last successful run and the
- *           job's minimum interval (lib/ops/cron.ts). An extra call is a
- *           no-op, so nobody can make a job run more often than scheduled.
- *           The health check reports this state so it does not go unnoticed.
+ *           order reconciling. So the job may still run, at most once per
+ *           slot of its own schedule, claimed in Postgres (lib/ops/cron.ts).
+ *           Any other call in that slot is a no-op, and an early call cannot
+ *           take the next slot from Vercel's scheduled call. The health check
+ *           reports this state so it does not go unnoticed.
  *   local   CRON_SECRET is not set and this is not a deployed build (`next
  *           dev`, tests): allowed, so the app runs without every secret.
  */
