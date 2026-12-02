@@ -17,7 +17,6 @@ import {
   Mail,
   ShoppingBag,
 } from 'lucide-react'
-import { OFFLINE_MESSAGE } from '@/lib/forms/post-form'
 
 export default function PortalLoginPage() {
   return (
@@ -73,7 +72,7 @@ function PortalLoginForm() {
     if (hasOtpError) {
       setMode('code')
       setError(
-        'That sign-in link has expired or was already used. Enter the 8-digit code from the same email, or type your email and send a new one.'
+        'Your magic link expired or was pre-opened. Enter the 8-digit code from your email instead.'
       )
     }
   }, [])
@@ -92,12 +91,6 @@ function PortalLoginForm() {
     }
     if (m.includes('rate limit')) {
       return 'Too many attempts. Please wait a moment before trying again.'
-    }
-    if (m.includes('expired') || (m.includes('invalid') && (m.includes('token') || m.includes('otp') || m.includes('link')))) {
-      return 'That code is incorrect or has expired. Check the email again, or send a new code.'
-    }
-    if (m.includes('failed to fetch') || m.includes('networkerror') || m.includes('load failed')) {
-      return OFFLINE_MESSAGE
     }
     return message
   }
@@ -126,7 +119,7 @@ function PortalLoginForm() {
       router.refresh()
     } catch {
       // A dropped connection must not leave the button spinning forever.
-      setError(OFFLINE_MESSAGE)
+      setError(readableError(''))
       setLoading(false)
     }
   }
@@ -148,7 +141,7 @@ function PortalLoginForm() {
         }),
       })
     } catch {
-      setError(OFFLINE_MESSAGE)
+      setError(readableError(''))
       setLoading(false)
       return
     }
@@ -199,7 +192,7 @@ function PortalLoginForm() {
       )
       router.refresh()
     } catch {
-      setError(OFFLINE_MESSAGE)
+      setError(readableError(''))
       setLoading(false)
     }
   }

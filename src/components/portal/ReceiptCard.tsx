@@ -45,7 +45,6 @@ export function ReceiptCard({
     >
       <div className="aspect-square bg-[#0A0A0A] relative overflow-hidden">
         {cover ? (
-           
           <img
             src={cover}
             alt="Receipt"

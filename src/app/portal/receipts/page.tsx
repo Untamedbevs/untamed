@@ -5,7 +5,6 @@ import Link from 'next/link'
 import { Loader2, Plus, Receipt } from 'lucide-react'
 import type { LoyaltyReceiptWithAssets } from '@/lib/receipts/types'
 import { ReceiptCard } from '@/components/portal/ReceiptCard'
-import { SubmittedNotice } from '@/components/portal/SubmittedNotice'
 
 export default function PortalReceiptsListPage() {
   const [receipts, setReceipts] = useState<LoyaltyReceiptWithAssets[]>([])
@@ -91,11 +90,6 @@ export default function PortalReceiptsListPage() {
           Upload receipt
         </Link>
       </div>
-
-      <SubmittedNotice>
-        Receipt received. We&apos;ll review it and add your points, usually within a few days. You can follow its
-        status here.
-      </SubmittedNotice>
 
       {loading ? (
         <div className="flex items-center gap-2 text-[#A0A0A0]">

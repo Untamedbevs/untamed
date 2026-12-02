@@ -34,7 +34,6 @@ export function AgeGate() {
   const [verified, setVerified] = useState<boolean | null>(null)
   const [declined, setDeclined] = useState(false)
   const gateRef = useRef<HTMLDivElement>(null)
-  const yesRef = useRef<HTMLButtonElement>(null)
 
   useEffect(() => {
     setVerified(readVerified())
@@ -45,7 +44,8 @@ export function AgeGate() {
 
   // While the question is up, the page behind it is not part of the document
   // for keyboards or screen readers (it was reachable with Tab before), and
-  // focus starts on the answer.
+  // focus sits on the gate, so Tab goes to its buttons. Focus is put on the
+  // gate itself rather than a button so that nothing about its look changes.
   useEffect(() => {
     if (!showing) return
     const gate = gateRef.current
@@ -68,7 +68,7 @@ export function AgeGate() {
 
     // Keep focus on the question: if it lands anywhere else, bring it back.
     const keepFocus = () => {
-      if (!gate.contains(document.activeElement)) yesRef.current?.focus()
+      if (!gate.contains(document.activeElement)) gate.focus({ preventScroll: true })
     }
     keepFocus()
     document.addEventListener('focusin', keepFocus)
@@ -87,19 +87,19 @@ export function AgeGate() {
     setVerified(true)
   }
 
+  const handleNo = () => {
+    setDeclined(true)
+  }
+
   // Email links must work without extra steps: CAN-SPAM forbids gating an
   // unsubscribe, and the confirm page records its own 21+ attestation.
   if (skip) return null
 
-  // Before the stored answer has been read. Hidden by CSS for a visitor the
-  // preflight script already recognised.
+  // Still loading from localStorage. Hidden by CSS for a visitor the preflight
+  // script (lib/age-gate.ts) already recognised.
   if (verified === null) {
     return (
-      <div
-        className="age-gate-loading fixed inset-0 z-[9999] bg-untamed-black flex items-center justify-center"
-        role="status"
-        aria-label="Loading"
-      >
+      <div className="age-gate-loading fixed inset-0 z-[9999] bg-untamed-black flex items-center justify-center">
         <div className="w-8 h-8 border-2 border-untamed-white-muted border-t-untamed-white rounded-full animate-spin" />
       </div>
     )
@@ -112,6 +112,8 @@ export function AgeGate() {
     <AnimatePresence>
       <motion.div
         ref={gateRef}
+        tabIndex={-1}
+        style={{ outline: 'none' }}
         role="dialog"
         aria-modal="true"
         aria-labelledby="age-gate-question"
@@ -119,10 +121,10 @@ export function AgeGate() {
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
         exit={{ opacity: 0 }}
-        className="fixed inset-0 z-[9999] bg-untamed-black flex items-center justify-center overflow-y-auto"
+        className="fixed inset-0 z-[9999] bg-untamed-black flex items-center justify-center overflow-hidden"
       >
         {/* Decorative claw scratch background */}
-        <div className="absolute inset-0 opacity-10" aria-hidden="true">
+        <div className="absolute inset-0 opacity-10">
           <div
             className="absolute top-0 left-0 w-full h-full"
             style={{
@@ -134,20 +136,20 @@ export function AgeGate() {
         </div>
 
         {/* Glowing orbs */}
-        <div aria-hidden="true" className="absolute top-1/4 left-1/4 w-64 h-64 rounded-full blur-[120px] opacity-20 bg-panther" />
-        <div aria-hidden="true" className="absolute bottom-1/4 right-1/4 w-64 h-64 rounded-full blur-[120px] opacity-20 bg-lioness" />
+        <div className="absolute top-1/4 left-1/4 w-64 h-64 rounded-full blur-[120px] opacity-20 bg-panther" />
+        <div className="absolute bottom-1/4 right-1/4 w-64 h-64 rounded-full blur-[120px] opacity-20 bg-lioness" />
 
         <motion.div
           initial={{ scale: 0.9, opacity: 0 }}
           animate={{ scale: 1, opacity: 1 }}
           transition={{ delay: 0.2, duration: 0.5 }}
-          className="relative z-10 text-center px-6 py-8 max-w-md"
+          className="relative z-10 text-center px-6 max-w-md"
         >
           {/* Brand Logo */}
           <div className="flex flex-col items-center mb-12">
             <Image
               src="/images/logo-mark.png"
-              alt=""
+              alt="Untamed Beverages"
               width={120}
               height={120}
               className="w-24 h-24 md:w-32 md:h-32 mb-4"
@@ -169,32 +171,29 @@ export function AgeGate() {
               animate={{ y: 0, opacity: 1 }}
               transition={{ delay: 0.5 }}
             >
-              <h1 id="age-gate-question" className="text-untamed-white text-xl md:text-2xl font-light mb-2">
+              <p id="age-gate-question" className="text-untamed-white text-xl md:text-2xl font-light mb-2">
                 Are you 21 or older?
-              </h1>
+              </p>
               <p id="age-gate-detail" className="text-untamed-white-muted text-sm mb-8">
                 You must be of legal drinking age to enter this site.
               </p>
 
               <div className="flex flex-col sm:flex-row gap-4 justify-center">
                 <button
-                  ref={yesRef}
                   type="button"
                   onClick={handleYes}
                   className="px-10 py-3 bg-untamed-white text-untamed-black font-semibold text-lg rounded-full
                     hover:bg-panther-light hover:text-white transition-all duration-300
-                    hover:shadow-[0_0_30px_rgba(155,48,255,0.4)] active:scale-95
-                    focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-untamed-white"
+                    hover:shadow-[0_0_30px_rgba(155,48,255,0.4)] active:scale-95"
                 >
                   Yes, I&apos;m 21+
                 </button>
                 <button
                   type="button"
-                  onClick={() => setDeclined(true)}
+                  onClick={handleNo}
                   className="px-10 py-3 border border-untamed-white-muted/30 text-untamed-white-muted font-medium text-lg rounded-full
                     hover:border-untamed-white-muted hover:text-untamed-white transition-all duration-300
-                    active:scale-95
-                    focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-untamed-white"
+                    active:scale-95"
                 >
                   No
                 </button>
@@ -205,9 +204,9 @@ export function AgeGate() {
               initial={{ y: 20, opacity: 0 }}
               animate={{ y: 0, opacity: 1 }}
             >
-              <h1 id="age-gate-question" className="text-untamed-white text-xl mb-4">
+              <p id="age-gate-question" className="text-untamed-white text-xl mb-4">
                 We&apos;re sorry, you must be 21 or older to visit this site.
-              </h1>
+              </p>
               <p id="age-gate-detail" className="text-untamed-white-muted text-sm mb-8">
                 Please drink responsibly.
               </p>
@@ -220,16 +219,6 @@ export function AgeGate() {
               >
                 Learn About Responsible Drinking
               </a>
-              {/* A slip of the thumb on "No" used to leave no way back but reloading the page. */}
-              <p className="mt-6">
-                <button
-                  type="button"
-                  onClick={() => setDeclined(false)}
-                  className="text-untamed-white-muted text-sm underline underline-offset-4 hover:text-untamed-white"
-                >
-                  Tapped No by mistake? Go back
-                </button>
-              </p>
             </motion.div>
           )}
 

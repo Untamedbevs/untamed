@@ -255,7 +255,6 @@ export default function AdminUgcDetailPage({
                       className="w-full h-full"
                     />
                   ) : (
-                     
                     <img
                       src={asset.url}
                       alt={submission.caption || 'UGC'}

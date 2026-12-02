@@ -61,23 +61,27 @@ export function DistributorLeadForm({ referrerName, onSuccess, defaultBusinessTy
     const eventId = crypto.randomUUID()
     const attribution = getAttribution()
 
-    const result = await postForm('/api/distributor/lead', {
-      businessName,
-      contactName,
-      email,
-      phone: phone || undefined,
-      location: location || undefined,
-      businessType,
-      volumeInterest: volumeInterest || undefined,
-      message: message || undefined,
-      // Separate trade-updates opt-in; starts a double opt-in when ticked.
-      emailSignup: emailOptInPayload(emailOptIn),
-      ref: ref || undefined,
-      event_id: eventId,
-      fbp: readCookie('_fbp'),
-      fbc: readCookie('_fbc'),
-      ...attribution,
-    })
+    const result = await postForm(
+      '/api/distributor/lead',
+      {
+        businessName,
+        contactName,
+        email,
+        phone: phone || undefined,
+        location: location || undefined,
+        businessType,
+        volumeInterest: volumeInterest || undefined,
+        message: message || undefined,
+        // Separate trade-updates opt-in; starts a double opt-in when ticked.
+        emailSignup: emailOptInPayload(emailOptIn),
+        ref: ref || undefined,
+        event_id: eventId,
+        fbp: readCookie('_fbp'),
+        fbc: readCookie('_fbc'),
+        ...attribution,
+      },
+      { fallbackError: 'Failed to submit', offlineError: 'Something went wrong' }
+    )
     if (!result.ok) {
       setError(result.error)
       setLoading(false)

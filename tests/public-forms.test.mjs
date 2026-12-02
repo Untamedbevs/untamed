@@ -4,7 +4,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { resetWorld, world, jsonRequest } from './world.mjs'
 
-const { postForm, formErrorMessage, OFFLINE_MESSAGE, GENERIC_FORM_ERROR } = await import('@/lib/forms/post-form')
+const { postForm, formErrorMessage } = await import('@/lib/forms/post-form')
 const { originNotice } = await import('@/lib/retail/locations')
 const { resetLocalRateLimits } = await import('@/lib/security/rate-limit')
 const locations = await import('@/app/api/locations/route')
@@ -35,33 +35,33 @@ async function withFetch(impl, fn) {
 // What a visitor is told when a form can't be sent
 // ---------------------------------------------------------------------------
 
-test('a dropped connection is reported in plain words, never as the browser\'s own error text', async () => {
-  const result = await postForm('/api/contact', {}, { fetchImpl: async () => { throw new TypeError('Failed to fetch') } })
-  assert.deepEqual(result, { ok: false, status: 0, error: OFFLINE_MESSAGE })
+// The words each form has always used. The helper adds none of its own.
+const WORDS = { fallbackError: 'Failed to submit', offlineError: 'Something went wrong' }
+
+test('a dropped connection shows the form\'s own message, never the browser\'s error text', async () => {
+  const result = await postForm('/api/contact', {}, WORDS, async () => { throw new TypeError('Failed to fetch') })
+  assert.deepEqual(result, { ok: false, status: 0, error: 'Something went wrong' })
+  const single = await postForm('/api/email/subscribe', {}, { fallbackError: 'Something went wrong. Please try again.' }, async () => { throw new TypeError('Load failed') })
+  assert.equal(single.error, 'Something went wrong. Please try again.')
 })
 
-test('an error page that is not JSON (a gateway timeout) becomes a sentence, not "Unexpected token <"', async () => {
+test('an error page that is not JSON (a gateway timeout) shows the form\'s own message, not "Unexpected token <"', async () => {
   const html = new Response('<html>504</html>', { status: 504, headers: { 'content-type': 'text/html' } })
-  const result = await postForm('/api/contact', {}, { fetchImpl: async () => html })
-  assert.equal(result.ok, false)
-  assert.equal(result.error, GENERIC_FORM_ERROR)
-  assert.equal(/token|json/i.test(result.error), false)
+  const result = await postForm('/api/contact', {}, WORDS, async () => html)
+  assert.deepEqual(result, { ok: false, status: 504, error: 'Failed to submit' })
 })
 
 test('the server\'s own message is shown when it sends one, and success carries the answer', async () => {
-  const refused = await postForm('/x', {}, { fetchImpl: async () => json({ error: 'Valid email is required' }, 400) })
+  const refused = await postForm('/x', {}, WORDS, async () => json({ error: 'Valid email is required' }, 400))
   assert.deepEqual(refused, { ok: false, status: 400, error: 'Valid email is required' })
-  const sent = await postForm('/x', { a: 1 }, {
-    fetchImpl: async (url, init) => {
-      assert.equal(init.method, 'POST')
-      assert.equal(init.body, '{"a":1}')
-      return json({ success: true })
-    },
+  const sent = await postForm('/x', { a: 1 }, WORDS, async (url, init) => {
+    assert.equal(init.method, 'POST')
+    assert.equal(init.body, '{"a":1}')
+    return json({ success: true })
   })
   assert.deepEqual(sent, { ok: true, status: 200, data: { success: true } })
-  assert.match(formErrorMessage(429, {}), /Too many attempts/)
-  assert.equal(formErrorMessage(500, { error: '   ' }), GENERIC_FORM_ERROR)
-  assert.equal(formErrorMessage(500, null, 'Custom'), 'Custom')
+  assert.equal(formErrorMessage({ error: '   ' }, 'Failed to submit'), 'Failed to submit')
+  assert.equal(formErrorMessage(null, 'Custom'), 'Custom')
 })
 
 // ---------------------------------------------------------------------------

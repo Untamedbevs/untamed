@@ -6,7 +6,9 @@ import { reportClientError } from '@/lib/ops/client-error'
 /**
  * Last resort: shown when the site's own frame (the root layout) fails, so
  * nothing from it (fonts, styles, navigation) can be relied on. Plain HTML
- * with inline styles only.
+ * with inline styles only. Like error.tsx, it is here to report the failure
+ * and offer a retry; the wording is a plain system message for the client to
+ * replace.
  */
 export default function GlobalError({
   error,
@@ -35,34 +37,22 @@ export default function GlobalError({
         }}
       >
         <div style={{ maxWidth: 520, textAlign: 'center' }} role="alert">
-          <h1 style={{ fontSize: 32, margin: '0 0 12px' }}>Untamed is having a moment</h1>
-          <p style={{ color: '#A0A0A0', lineHeight: 1.5, margin: '0 0 24px' }}>
-            The site failed to load. The problem is on our side, not yours. Please try again.
-          </p>
+          <p style={{ fontSize: 20, margin: '0 0 24px' }}>Something went wrong. Please try again.</p>
           <button
             type="button"
             onClick={reset}
             style={{
-              border: 0,
+              border: '1px solid rgba(160,160,160,0.3)',
               borderRadius: 9999,
-              padding: '12px 24px',
+              padding: '12px 32px',
               fontSize: 16,
-              fontWeight: 600,
-              background: '#FAFAFA',
-              color: '#0A0A0A',
+              background: 'transparent',
+              color: '#A0A0A0',
               cursor: 'pointer',
             }}
           >
             Try again
           </button>
-          <p style={{ marginTop: 24, fontSize: 14 }}>
-            {/* A full page load on purpose: the app's own frame is what failed. */}
-            {/* eslint-disable-next-line @next/next/no-html-link-for-pages */}
-            <a href="/" style={{ color: '#C084FC' }}>
-              Go to the home page
-            </a>
-          </p>
-          {error.digest && <p style={{ marginTop: 24, fontSize: 12, color: '#666' }}>Reference: {error.digest}</p>}
         </div>
       </body>
     </html>

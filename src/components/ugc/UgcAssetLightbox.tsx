@@ -165,7 +165,6 @@ export function UgcAssetLightbox({
             />
           </div>
         ) : (
-           
           <img
             src={asset.url}
             alt=""

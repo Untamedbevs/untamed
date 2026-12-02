@@ -248,7 +248,7 @@ export function EmailSignupForm({
       copyVersion: SIGNUP_COPY_VERSION,
       website: honeypot,
       turnstileToken: turnstile.token || undefined,
-    })
+    }, { fallbackError: 'Something went wrong. Please try again.' })
     if (result.ok) {
       trackEvent('form_complete', { form: 'email_signup', placement })
       setSentTo(email.trim())

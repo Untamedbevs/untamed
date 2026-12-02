@@ -122,7 +122,6 @@ export function ReceiptUpload({ drink, memberId, onUploaded, accentColor, accent
 
       {preview ? (
         <div className="relative rounded-xl overflow-hidden border border-card-border">
-          { }
           <img src={preview} alt="Receipt preview" className="w-full max-h-64 object-contain bg-untamed-black-light" />
           <button
             onClick={() => {

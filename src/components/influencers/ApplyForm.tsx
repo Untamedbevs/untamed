@@ -80,28 +80,32 @@ export function ApplyForm() {
     const eventId = crypto.randomUUID()
     const attribution = getAttribution()
 
-    const result = await postForm('/api/influencers/apply', {
-      name,
-      email,
-      phone: phone || undefined,
-      location: location || undefined,
-      primaryPlatform,
-      handle: cleanHandle(handle),
-      profileUrl,
-      otherHandles: otherHandles || undefined,
-      followerTier,
-      contentFocus,
-      compensation,
-      contentLink: contentLink || undefined,
-      message: message || undefined,
-      is21,
-      audienceIs21,
-      website: honeypot,
-      event_id: eventId,
-      fbp: readCookie('_fbp'),
-      fbc: readCookie('_fbc'),
-      ...attribution,
-    })
+    const result = await postForm(
+      '/api/influencers/apply',
+      {
+        name,
+        email,
+        phone: phone || undefined,
+        location: location || undefined,
+        primaryPlatform,
+        handle: cleanHandle(handle),
+        profileUrl,
+        otherHandles: otherHandles || undefined,
+        followerTier,
+        contentFocus,
+        compensation,
+        contentLink: contentLink || undefined,
+        message: message || undefined,
+        is21,
+        audienceIs21,
+        website: honeypot,
+        event_id: eventId,
+        fbp: readCookie('_fbp'),
+        fbc: readCookie('_fbc'),
+        ...attribution,
+      },
+      { fallbackError: 'Failed to submit', offlineError: 'Something went wrong' }
+    )
     if (!result.ok) {
       setError(result.error)
       setLoading(false)

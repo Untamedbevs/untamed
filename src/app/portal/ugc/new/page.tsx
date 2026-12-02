@@ -399,7 +399,6 @@ export default function NewUgcSubmissionPage() {
                     playsInline
                   />
                 ) : (
-                   
                   <img
                     src={item.previewUrl}
                     alt={item.file.name}

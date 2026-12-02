@@ -20,7 +20,12 @@ const SECURITY_HEADERS = [
   { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
 ]
 
-/** Areas that must never appear in search results, whatever a page says about itself. */
+/**
+ * Private areas that must never appear in search results: staff and member
+ * pages, the API, the two confidential decks and the pages reached from email
+ * links. Which public pages are listed in search is the client's decision and
+ * is not touched here.
+ */
 const NOINDEX_SOURCES = [
   '/admin/:path*',
   '/portal/:path*',
@@ -29,10 +34,6 @@ const NOINDEX_SOURCES = [
   '/briefing/:path*',
   '/email/:path*',
   '/unsubscribe',
-  '/present/:path*',
-  '/referral-hq/:path*',
-  '/design-system/:path*',
-  '/lp/:path*',
 ]
 
 const nextConfig: NextConfig = {

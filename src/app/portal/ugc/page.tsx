@@ -5,7 +5,6 @@ import Link from 'next/link'
 import { Camera, Loader2, Plus } from 'lucide-react'
 import type { UgcSubmissionWithAssets } from '@/lib/ugc/types'
 import { UgcSubmissionCard } from '@/components/portal/UgcSubmissionCard'
-import { SubmittedNotice } from '@/components/portal/SubmittedNotice'
 
 export default function PortalUgcListPage() {
   const [submissions, setSubmissions] = useState<UgcSubmissionWithAssets[]>([])
@@ -37,7 +36,7 @@ export default function PortalUgcListPage() {
     <div className="space-y-6">
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="font-headline text-2xl text-white">My Moments</h1>
+          <h1 className="font-headline text-2xl text-white">My UGC</h1>
           <p className="text-sm text-[#A0A0A0]">
             Photos and videos you&apos;ve shared with Untamed.
           </p>
@@ -47,14 +46,9 @@ export default function PortalUgcListPage() {
           className="bg-[#9B30FF] text-white text-sm font-semibold rounded-full px-4 py-2 inline-flex items-center gap-2 hover:bg-[#7E22CE] transition-colors"
         >
           <Plus className="w-4 h-4" />
-          Share a moment
+          New submission
         </Link>
       </div>
-
-      <SubmittedNotice>
-        Got it. We&apos;ll take a look, and you can follow its status here. Videos can take a few minutes to finish
-        processing.
-      </SubmittedNotice>
 
       {loading ? (
         <div className="flex items-center gap-2 text-[#A0A0A0]">

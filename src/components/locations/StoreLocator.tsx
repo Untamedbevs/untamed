@@ -14,7 +14,6 @@ import {
   type OriginStatus,
   type PublicRetailLocation,
 } from '@/lib/retail/locations'
-import { OFFLINE_MESSAGE } from '@/lib/forms/post-form'
 
 interface LocatorResponse {
   locations: PublicRetailLocation[]
@@ -23,7 +22,8 @@ interface LocatorResponse {
   originStatus?: OriginStatus
 }
 
-const LOAD_FAILED = "We couldn't load the locations just now. Please try again in a minute."
+/** The page's own message for a list that would not load. */
+const LOAD_FAILED = 'Could not load locations'
 
 export function StoreLocator() {
   const [query, setQuery] = useState('')
@@ -46,7 +46,7 @@ export function StoreLocator() {
     try {
       res = await fetch(`/api/locations?${params.toString()}`)
     } catch {
-      setError(OFFLINE_MESSAGE)
+      setError(LOAD_FAILED)
       setLoading(false)
       setLocating(false)
       return
@@ -117,7 +117,7 @@ export function StoreLocator() {
       },
       () => {
         setLocating(false)
-        setError("We couldn't read your location. Type a city or ZIP instead.")
+        setError('Could not read your location. Try a city or ZIP instead.')
       },
       { enableHighAccuracy: false, timeout: 10000 }
     )
@@ -157,17 +157,14 @@ export function StoreLocator() {
             />
             <button
               type="submit"
-              disabled={loading}
-              className="inline-flex items-center justify-center gap-2 rounded-full bg-untamed-white text-untamed-black font-semibold px-6 py-3 hover:bg-panther-light hover:text-white transition-colors disabled:opacity-60"
+              className="rounded-full bg-untamed-white text-untamed-black font-semibold px-6 py-3 hover:bg-panther-light hover:text-white transition-colors"
             >
-              {loading && !locating && data.locations.length > 0 && <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />}
               Find locations
             </button>
             <button
               type="button"
               onClick={useMyLocation}
-              disabled={locating}
-              className="inline-flex items-center justify-center gap-2 rounded-full border border-untamed-white/20 text-untamed-white px-5 py-3 hover:border-untamed-white transition-colors disabled:opacity-60"
+              className="inline-flex items-center justify-center gap-2 rounded-full border border-untamed-white/20 text-untamed-white px-5 py-3 hover:border-untamed-white transition-colors"
             >
               {locating ? <Loader2 className="w-4 h-4 animate-spin" /> : <Navigation className="w-4 h-4" />}
               Near me
@@ -225,15 +222,6 @@ export function StoreLocator() {
               <p className="text-untamed-white-muted text-sm">
                 No published locations yet. Check back soon, or carry Untamed in your store.
               </p>
-            )}
-            {data.locations.length === 0 && !loading && error && (
-              <button
-                type="button"
-                onClick={() => void load(new URLSearchParams())}
-                className="rounded-full border border-untamed-white/20 px-5 py-2.5 text-sm text-untamed-white hover:border-untamed-white transition-colors"
-              >
-                Try again
-              </button>
             )}
             {data.origin && (closestBuy || closestTry) && (
               <div>

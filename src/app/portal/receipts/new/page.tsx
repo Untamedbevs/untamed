@@ -276,7 +276,6 @@ export default function NewReceiptPage() {
                 key={item.id}
                 className="relative group bg-[#0A0A0A] border border-[#2A2A2A] rounded-xl overflow-hidden aspect-square"
               >
-                { }
                 <img
                   src={item.previewUrl}
                   alt={item.file.name}
@@ -285,9 +284,7 @@ export default function NewReceiptPage() {
 
                 <div className="absolute top-1.5 left-1.5 bg-black/60 text-white text-[10px] px-1.5 py-0.5 rounded inline-flex items-center gap-1">
                   <ImageIcon className="w-3 h-3" />
-                  {item.file.size < 1024 * 1024
-                    ? `${Math.max(1, Math.round(item.file.size / 1024))}KB`
-                    : `${(item.file.size / 1024 / 1024).toFixed(1)}MB`}
+                  {Math.max(1, Math.round(item.file.size / 1024 / 1024))}MB
                 </div>
 
                 <button

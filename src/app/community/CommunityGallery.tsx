@@ -198,7 +198,6 @@ function CommunityCard({ post }: { post: CommunityPost }) {
             className="absolute inset-0 w-full h-full"
           />
         ) : (
-           
           <img
             src={primary.url}
             alt={post.caption || 'Community post'}

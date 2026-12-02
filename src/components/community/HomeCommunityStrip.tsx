@@ -110,7 +110,6 @@ export function HomeCommunityStrip() {
                     className="absolute inset-0 w-full h-full"
                   />
                 ) : (
-                   
                   <img
                     src={primary.url}
                     alt={post.caption || 'Untamed community post'}

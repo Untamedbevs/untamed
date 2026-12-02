@@ -1,4 +1,3 @@
-import Link from 'next/link'
 import { redirect } from 'next/navigation'
 import { ShoppingBag } from 'lucide-react'
 import { resolveMember } from '@/lib/auth/resolve-member'
@@ -6,55 +5,19 @@ import { createAdminClient } from '@/lib/supabase/admin'
 import { showsPackRewards } from '@/lib/rewards/preview'
 import { formatUsd, loadMemberOrders } from '@/lib/rewards/orders'
 import { OrderHistory } from '@/components/rewards/OrderGallery'
-import { OrderList } from '@/components/portal/OrderList'
+import Link from 'next/link'
 
 export const dynamic = 'force-dynamic'
 
-/**
- * A member's online orders: what they bought, its shipping status and
- * tracking, and the points it earned. Every member sees this page. Members in
- * the Pack Rewards preview get the picture-card gallery; everyone else gets
- * the list in the classic portal's style.
- */
+/** Pack Rewards: every online order, each product shown as its own picture card. */
 export default async function PortalOrdersPage() {
   const member = await resolveMember()
-  if (!member) redirect('/portal/login?returnTo=%2Fportal%2Forders')
-  if (!member.loyaltyMember) redirect('/portal')
+  if (!member?.loyaltyMember || !(await showsPackRewards(member))) redirect('/portal')
 
   const orders = await loadMemberOrders(createAdminClient(), {
     id: member.loyaltyMember.id,
     email: member.loyaltyMember.email,
   }, 60)
-
-  if (!(await showsPackRewards(member))) {
-    return (
-      <div className="space-y-6">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h1 className="font-headline text-2xl text-white">Orders</h1>
-            <p className="text-sm text-[#A0A0A0]">
-              Your orders from our online shop, with shipping status and the points each one earned.
-            </p>
-          </div>
-          <Link
-            href="/shop"
-            className="bg-[#9B30FF] text-white text-sm font-semibold rounded-full px-4 py-2 inline-flex items-center gap-2 hover:bg-[#7E22CE] transition-colors"
-          >
-            <ShoppingBag className="w-4 h-4" aria-hidden="true" /> Shop
-          </Link>
-        </div>
-        <OrderList orders={orders} />
-        <p className="text-xs text-[#666]">
-          Questions about an order?{' '}
-          <Link href="/contact" className="underline underline-offset-2 hover:text-white">
-            Contact us
-          </Link>{' '}
-          with the order number.
-        </p>
-      </div>
-    )
-  }
-
   const cans = orders.reduce((sum, o) => sum + o.packCount * 4, 0)
   const spent = orders.reduce((sum, o) => sum + o.totalCents, 0)
   const flavors = new Set(orders.flatMap((o) => o.lines.map((l) => l.drink?.slug).filter(Boolean))).size

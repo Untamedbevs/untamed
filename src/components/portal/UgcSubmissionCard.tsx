@@ -52,10 +52,9 @@ export function UgcSubmissionCard({
     >
       <div className="aspect-square bg-[#0A0A0A] relative overflow-hidden">
         {thumb ? (
-           
           <img
             src={thumb}
-            alt={submission.caption || 'Your post'}
+            alt={submission.caption || 'UGC submission'}
             className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
           />
         ) : (

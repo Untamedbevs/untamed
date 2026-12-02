@@ -253,7 +253,6 @@ function AdminUgcCard({ submission }: { submission: AdminUgcSubmission }) {
     >
       <div className="aspect-square bg-[#0A0A0A] relative overflow-hidden">
         {thumb ? (
-           
           <img
             src={thumb}
             alt={submission.caption || 'UGC'}

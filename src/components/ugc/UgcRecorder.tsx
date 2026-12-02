@@ -413,7 +413,6 @@ export function UgcRecorder({
             className="w-full rounded-xl bg-black"
           />
         ) : (
-           
           <img
             src={previewUrl}
             alt="Captured"

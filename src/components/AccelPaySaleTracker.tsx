@@ -1,7 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
-import Link from 'next/link'
+import { useEffect } from 'react'
 import { REF_COOKIE_NAME } from '@/lib/referral/constants'
 import type { AccelPayJson } from '@/lib/shop/accelpay-json'
 import { LINK_ADD_TO_CART_KEY, LINK_ADD_TO_CART_WINDOW_MS } from '@/lib/tracking/meta-pixel'
@@ -78,9 +77,6 @@ function linkAddJustTracked(): boolean {
  * can complete from any page.
  */
 export function AccelPaySaleTracker() {
-  /** The order just placed in this tab, for the confirmation below. */
-  const [placedOrder, setPlacedOrder] = useState<number | null>(null)
-
   useEffect(() => {
     const seen = new Set<number>()
     let lastCheckoutAt = 0
@@ -105,7 +101,6 @@ export function AccelPaySaleTracker() {
       const saleId = Number(data.value?.payload?.id)
       if (!Number.isFinite(saleId) || saleId <= 0 || seen.has(saleId)) return
       seen.add(saleId)
-      setPlacedOrder(saleId)
 
       const visitorId = readCookie(VISITOR_COOKIE)
       const refCode = readCookie(REF_COOKIE_NAME)
@@ -136,37 +131,5 @@ export function AccelPaySaleTracker() {
     return () => window.removeEventListener('message', handleMessage)
   }, [])
 
-  if (placedOrder === null) return null
-
-  // The cart shows its own receipt inside its panel. This is the site's own
-  // word on it, and the one place a customer is told that the order comes
-  // with a member account: where to follow the shipment and find the points.
-  return (
-    <div
-      role="status"
-      aria-live="polite"
-      className="fixed inset-x-3 bottom-3 z-[2147483000] mx-auto max-w-md rounded-2xl border border-[#FFD700]/50 bg-untamed-black px-5 py-4 text-sm text-untamed-white shadow-2xl sm:left-4 sm:right-auto sm:mx-0"
-    >
-      <p className="font-semibold text-[#FFD700]">Order placed. Thank you!</p>
-      <p className="mt-1 text-untamed-white-muted">
-        Order #{placedOrder}. Your receipt is on its way by email. To follow the shipment and see the points this
-        order earned, sign in to your member portal with the email you used at checkout. No signup needed.
-      </p>
-      <div className="mt-3 flex items-center gap-4">
-        <Link
-          href="/portal/orders"
-          className="rounded-full bg-[#FFD700] px-4 py-1.5 text-xs font-bold uppercase tracking-wider text-untamed-black"
-        >
-          Track my order
-        </Link>
-        <button
-          type="button"
-          onClick={() => setPlacedOrder(null)}
-          className="text-xs text-untamed-white-muted underline underline-offset-2"
-        >
-          Dismiss
-        </button>
-      </div>
-    </div>
-  )
+  return null
 }

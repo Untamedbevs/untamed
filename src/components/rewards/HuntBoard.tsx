@@ -376,7 +376,6 @@ function HuntSheet({
                       />
                       {image ? (
                         <div className="relative mt-1.5 overflow-hidden rounded-xl border border-[#2A2A2A]">
-                          { }
                           <img src={image.preview} alt="Your screenshot" className="max-h-56 w-full object-contain bg-black" />
                           <button
                             type="button"

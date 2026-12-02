@@ -4,24 +4,28 @@
  * Every form used to do this by hand, and each got two cases wrong: a dropped
  * connection showed the browser's own text ("Failed to fetch", "Load failed"),
  * and an error page that wasn't JSON (a gateway timeout, for example) showed
- * "Unexpected token '<'". A visitor can do nothing with either. Here both
- * become a sentence that says what happened and what to do next.
+ * "Unexpected token '<'". A visitor can do nothing with either.
+ *
+ * This helper has no wording of its own. Each form passes the message it has
+ * always shown when something goes wrong, and that is what appears in both of
+ * those cases. When the server sends its own message, that is shown, as before.
  */
-
-export const OFFLINE_MESSAGE = "We couldn't reach the server. Check your connection and try again."
-export const GENERIC_FORM_ERROR = 'Something went wrong on our side. Please try again in a minute.'
 
 export type FormPostResult<T> =
   | { ok: true; status: number; data: T }
   | { ok: false; status: number; error: string }
 
+export interface FormMessages {
+  /** Shown when the server answers with an error but no message of its own. */
+  fallbackError: string
+  /** Shown when the server could not be reached. Defaults to `fallbackError`. */
+  offlineError?: string
+}
+
 /** The message to show for a failed response: the server's own, when it sent one. */
-export function formErrorMessage(status: number, body: unknown, fallback = GENERIC_FORM_ERROR): string {
+export function formErrorMessage(body: unknown, fallback: string): string {
   const sent = body && typeof body === 'object' ? (body as { error?: unknown }).error : null
-  if (typeof sent === 'string' && sent.trim()) return sent.trim()
-  if (status === 429) return 'Too many attempts from here. Please wait a few minutes and try again.'
-  if (status === 413) return 'That was too large to send. Shorten it and try again.'
-  return fallback
+  return typeof sent === 'string' && sent.trim() ? sent.trim() : fallback
 }
 
 /**
@@ -31,23 +35,23 @@ export function formErrorMessage(status: number, body: unknown, fallback = GENER
 export async function postForm<T = Record<string, unknown>>(
   url: string,
   payload: unknown,
-  options: { fallbackError?: string; fetchImpl?: typeof fetch } = {}
+  messages: FormMessages,
+  fetchImpl: typeof fetch = fetch
 ): Promise<FormPostResult<T>> {
-  const send = options.fetchImpl ?? fetch
   let res: Response
   try {
-    res = await send(url, {
+    res = await fetchImpl(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     })
   } catch {
-    return { ok: false, status: 0, error: OFFLINE_MESSAGE }
+    return { ok: false, status: 0, error: messages.offlineError ?? messages.fallbackError }
   }
 
   const body: unknown = await res.json().catch(() => null)
   if (!res.ok) {
-    return { ok: false, status: res.status, error: formErrorMessage(res.status, body, options.fallbackError) }
+    return { ok: false, status: res.status, error: formErrorMessage(body, messages.fallbackError) }
   }
   return { ok: true, status: res.status, data: (body ?? {}) as T }
 }

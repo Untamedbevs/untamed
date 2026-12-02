@@ -12,7 +12,6 @@ import { Navigation } from '@/components/Navigation'
 import { Footer } from '@/components/Footer'
 import { postForm } from '@/lib/forms/post-form'
 
-const MIN_MESSAGE_LENGTH = 10
 
 const SUBJECTS = [
   { value: 'general', label: 'General Inquiry', icon: MessageCircle },
@@ -38,19 +37,15 @@ export default function ContactPage() {
     setLoading(true)
     setError('')
 
-    const result = await postForm('/api/contact', {
-      name,
-      email,
-      subject,
-      message,
-      website: honeypot,
-    })
+    const result = await postForm(
+      '/api/contact',
+      { name, email, subject, message, website: honeypot },
+      { fallbackError: 'Failed to submit', offlineError: 'Something went wrong' }
+    )
     if (result.ok) setSubmitted(true)
     else setError(result.error)
     setLoading(false)
   }
-
-  const messageTooShort = message.trim().length < MIN_MESSAGE_LENGTH
 
   return (
     <div className="flex flex-col min-h-screen bg-untamed-black">
@@ -119,9 +114,9 @@ export default function ContactPage() {
             >
               {/* Subject pills */}
               <div role="group" aria-labelledby="contact-subject-label">
-                <p id="contact-subject-label" className="block text-sm text-untamed-white-muted mb-2.5 font-medium">
+                <label id="contact-subject-label" className="block text-sm text-untamed-white-muted mb-2.5 font-medium">
                   What&apos;s this about?
-                </p>
+                </label>
                 <div className="flex flex-wrap gap-2">
                   {SUBJECTS.map(({ value, label, icon: Icon }) => (
                     <button
@@ -195,8 +190,6 @@ export default function ContactPage() {
                   name="message"
                   placeholder="Your message *"
                   aria-label="Your message"
-                  aria-describedby="contact-message-hint"
-                  minLength={MIN_MESSAGE_LENGTH}
                   value={message}
                   onChange={(e) => setMessage(e.target.value)}
                   required
@@ -209,14 +202,6 @@ export default function ContactPage() {
                 </span>
               </div>
 
-              {/* The button stays off until the message is long enough; say so
-                  instead of leaving a dead button with no explanation. */}
-              <p id="contact-message-hint" className="text-xs text-untamed-white-muted/60 px-1 -mt-2">
-                {message.length > 0 && messageTooShort
-                  ? `A little more detail, please: at least ${MIN_MESSAGE_LENGTH} characters.`
-                  : 'Tell us what you need and we will reply by email.'}
-              </p>
-
               {error && (
                 <p role="alert" className="text-red-400 text-sm px-1">{error}</p>
               )}
@@ -224,7 +209,7 @@ export default function ContactPage() {
               {/* Submit */}
               <button
                 type="submit"
-                disabled={loading || !name.trim() || !email.trim() || messageTooShort}
+                disabled={loading || !name || !email || message.length < 10}
                 className="w-full flex items-center justify-center gap-2 py-3.5 rounded-full font-bold text-untamed-black uppercase tracking-wider transition-all duration-300 hover:scale-[1.02] hover:shadow-lg disabled:opacity-50 disabled:cursor-not-allowed bg-gradient-to-r from-[#FFD700] to-[#FFA500]"
                 style={{ boxShadow: '0 0 20px rgba(255, 215, 0, 0.2)' }}
               >

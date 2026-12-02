@@ -160,7 +160,6 @@ function SubmissionCard({ submission: s, onReviewed }: { submission: Submission;
 
           {s.proof_image_url && (
             <a href={s.proof_image_url} target="_blank" rel="noopener noreferrer" className="block w-fit" title="Open full size">
-              { }
               <img
                 src={s.proof_image_url}
                 alt="Screenshot the member sent"

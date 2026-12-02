@@ -170,7 +170,6 @@ export default function PortalReceiptDetailPage({
               key={asset.id}
               className="bg-[#0A0A0A] border border-[#2A2A2A] rounded-xl overflow-hidden aspect-square"
             >
-              { }
               <img
                 src={asset.url}
                 alt="Receipt photo"

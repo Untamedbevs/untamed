@@ -7,7 +7,6 @@ import { createClient } from '@/lib/supabase/client'
 import { PORTAL_OTP_LENGTH } from '@/lib/auth/portal-otp'
 import { EmailOptInCheckbox, emailOptInPayload } from '@/components/EmailSignupForm'
 import type { Drink } from '@/lib/drinks'
-import { OFFLINE_MESSAGE } from '@/lib/forms/post-form'
 
 interface JoinFormProps {
   /** Optional drink context (sets favorite drink + default theming). */
@@ -55,9 +54,6 @@ export function JoinForm({
     if (m.includes('rate limit')) {
       return 'Too many attempts. Please wait a moment before trying again.'
     }
-    if (m.includes('expired') || (m.includes('invalid') && (m.includes('otp') || m.includes('link')))) {
-      return 'That code is incorrect or expired. Check your email or resend.'
-    }
     return message
   }
 
@@ -87,7 +83,7 @@ export function JoinForm({
       })
     } catch {
       // A dropped connection must not leave the button spinning forever.
-      setError(OFFLINE_MESSAGE)
+      setError(readableError(''))
       setLoading(false)
       return
     }
@@ -138,7 +134,7 @@ export function JoinForm({
       )
       router.refresh()
     } catch {
-      setError(OFFLINE_MESSAGE)
+      setError(readableError(''))
       setLoading(false)
     }
   }

@@ -1,5 +1,5 @@
-// Error and 404 pages, what search engines may list, the headers sent with every response, and
-// the alert raised when a page crashes in a visitor's browser.
+// The error pages, robots.txt, the headers sent with every response, and the alert raised when a
+// page crashes in a visitor's browser.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync, existsSync } from 'node:fs'
@@ -8,10 +8,8 @@ import { resetWorld, jsonRequest } from './world.mjs'
 
 const root = path.resolve(import.meta.dirname, '..')
 const { clientErrorArea } = await import('@/lib/ops/client-error')
-const { PUBLIC_PAGES } = await import('@/lib/site-pages')
 const clientError = await import('@/app/api/tracking/client-error/route')
 const { default: robots } = await import('@/app/robots')
-const { default: sitemap } = await import('@/app/sitemap')
 
 const quiet = async (fn) => {
   const { warn, error } = console
@@ -73,39 +71,29 @@ test('server-side failures (already reported with full detail) and floods raise 
 // Error pages, search engines and response headers
 // ---------------------------------------------------------------------------
 
-test('the site has its own 404, error and last-resort error pages', () => {
-  for (const file of ['src/app/not-found.tsx', 'src/app/error.tsx', 'src/app/global-error.tsx']) {
+test('a failed page reports itself and offers a retry, in plain system wording', () => {
+  for (const file of ['src/app/error.tsx', 'src/app/global-error.tsx']) {
     assert.ok(existsSync(path.join(root, file)), `${file} is missing`)
+    const source = readFileSync(path.join(root, file), 'utf8')
+    assert.match(source, /^'use client'/, 'error boundaries must be client components')
+    assert.match(source, /reportClientError\(error/)
+    assert.match(source, /onClick=\{reset\}/)
+    assert.match(source, /Something went wrong\. Please try again\./)
   }
-  const error = readFileSync(path.join(root, 'src/app/error.tsx'), 'utf8')
-  assert.match(error, /^'use client'/, 'error boundaries must be client components')
-  assert.match(error, /reset/)
   const global = readFileSync(path.join(root, 'src/app/global-error.tsx'), 'utf8')
   assert.match(global, /<html/, 'the last-resort page must bring its own <html>')
   assert.match(global, /<body/)
 })
 
-const PRIVATE = /^\/(admin|portal|api|pitch|briefing|present|referral-hq|design-system|email|unsubscribe|lp|r)(\/|$)/
-
-test('the sitemap lists public pages only, and each one exists', () => {
-  const entries = sitemap()
-  assert.ok(entries.length >= 10)
-  for (const entry of entries) {
-    const { pathname, origin } = new URL(entry.url)
-    assert.equal(origin, 'https://untamedbeverages.com')
-    assert.equal(PRIVATE.test(pathname), false, `${pathname} must not be in the sitemap`)
+test('pages, copy and search listings the client decides are not added by this branch', () => {
+  for (const file of ['src/app/not-found.tsx', 'src/app/sitemap.ts']) {
+    assert.equal(existsSync(path.join(root, file)), false, `${file} is the client's to add`)
   }
-  for (const page of PUBLIC_PAGES) {
-    const dir = page.path === '/' ? 'src/app' : path.join('src/app', page.path.replace(/^\/drinks\/[^/]+$/, '/drinks/[slug]'))
-    const found = existsSync(path.join(root, dir, 'page.tsx')) || existsSync(path.join(root, 'src/app', page.path, 'page.tsx'))
-    assert.ok(found, `${page.path} has no page`)
-  }
-  assert.equal(new Set(entries.map((e) => e.url)).size, entries.length, 'no duplicates')
 })
 
-test('robots.txt points at the sitemap and does not block the pages that need their noindex seen', () => {
+test('robots.txt blocks only the API and QR short links, so private pages can show crawlers their noindex', () => {
   const rules = robots()
-  assert.equal(rules.sitemap, 'https://untamedbeverages.com/sitemap.xml')
+  assert.equal(rules.sitemap, undefined)
   const [rule] = rules.rules
   assert.deepEqual(rule.disallow, ['/api/', '/r/'])
   for (const blocked of rule.disallow) {
