@@ -3,7 +3,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 const { signOutOfThisDevice } = await import('@/lib/auth/sign-out')
-const { waitForCartContents } = await import('@/lib/shop/accelpay')
+const { waitForCartContents, addItemsToCart } = await import('@/lib/shop/accelpay')
 const { readFileSync } = await import('node:fs')
 const path = await import('node:path')
 const root = path.resolve(import.meta.dirname, '..')
@@ -46,22 +46,45 @@ function cartPage() {
   }
 }
 
-test('R8: boxes are only "in your cart" once the cart frame itself says it holds them', async () => {
+// AccelPay's own cart state, as its brand.js reads it: items with variant.id and quantity.
+const cartState = (...items) => ({ items: items.map(([variantId, quantity]) => ({ variant: { id: Number(variantId) }, quantity })), estimate: { subtotal: 0 } })
+const LINES = [{ listingId: '5065230', variantId: '5065232', qty: 2 }, { listingId: '5065238', variantId: '5065240', qty: 2 }]
+
+test('final check 6: the cart link counts as "in your cart" only when the cart holds every requested line', async () => {
   const page = cartPage()
   try {
-    const silent = waitForCartContents(200)
-    page.post({ action: 'bc-update', value: 4 }, { origin: 'https://evil.test' })
-    page.post({ action: 'bc-update', value: 4 }, { source: {} })
-    page.post({ action: 'bc-update', value: 0 })
-    assert.equal(await silent, false, 'another page, another frame, or an empty cart does not count')
+    const silent = waitForCartContents(LINES, 200)
+    page.post({ action: 'bc-add-item', value: cartState(['5065232', 2], ['5065240', 2]) }, { origin: 'https://evil.test' })
+    page.post({ action: 'bc-add-item', value: cartState(['5065232', 2], ['5065240', 2]) }, { source: {} })
+    page.post({ action: 'bc-update', value: 5 })
+    page.post({ action: 'bc-add-item', value: cartState(['9999999', 1]) })
+    page.post({ action: 'bc-add-item', value: cartState(['5065232', 2]) })
+    page.post({ action: 'bc-add-item', value: cartState(['5065232', 2], ['5065240', 1]) })
+    assert.equal(await silent, false, 'another page or frame, a bare count, an unrelated item, or part of the request does not count')
     assert.equal(page.listeners.size, 0, 'and it stops listening')
 
-    const confirmed = waitForCartContents(2000)
+    const confirmed = waitForCartContents(LINES, 2000)
+    page.post({ action: 'bc-add-item', value: cartState(['111', 1], ['5065232', 2], ['5065240', 3]) })
+    assert.equal(await confirmed, true, 'every requested box is there (with others the cart already had)')
+  } finally {
+    page.restore()
+  }
+})
+
+test('final check 6: adding from the page counts only an acknowledgement of every requested line; otherwise main\'s cart link', async () => {
+  const page = cartPage()
+  page.frameWindow.postMessage = () => {}
+  try {
+    const partial = addItemsToCart(LINES, 200)
     page.post({ action: 'bc-update', value: 4 })
-    assert.equal(await confirmed, true)
-    const added = waitForCartContents(2000)
-    page.post({ action: 'bc-add-item', value: { listingId: 'x' } })
-    assert.equal(await added, true)
+    page.post({ action: 'bc-add-item', value: cartState(['777', 1]) })
+    page.post({ action: 'bc-add-item', value: cartState(['5065232', 2]) })
+    assert.equal(await partial, false, 'so the page falls back to the cart link, as main does')
+
+    const whole = addItemsToCart(LINES, 2000)
+    page.post({ action: 'bc-add-item', value: cartState(['5065232', 2]) })
+    page.post({ action: 'bc-add-item', value: cartState(['5065232', 2], ['5065240', 2]) })
+    assert.equal(await whole, true)
   } finally {
     page.restore()
   }

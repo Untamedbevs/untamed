@@ -106,13 +106,30 @@ function cartFrame(): { window: Window; origin: string } | null {
 }
 
 /**
- * Resolves true once AccelPay's cart frame says it holds items (`bc-add-item`,
- * or a `bc-update` with a non-empty count), false if it says nothing within
- * `timeoutMs`. Only messages from the cart frame itself count. Used when the
- * page reopens through the cart link: the boxes are only "in your cart" once
- * the cart says so, not because the link was followed.
+ * Whether a cart state AccelPay sent with `bc-add-item` holds every requested
+ * line: an item with the line's variant id and at least its quantity. The
+ * shape (items, each with `variant.id` and `quantity`) is the one AccelPay's
+ * own brand.js reads. A bare count (`bc-update`) never proves it.
  */
-export function waitForCartContents(timeoutMs = 12000): Promise<boolean> {
+export function cartHoldsLines(value: unknown, lines: CartLine[]): boolean {
+  const items = (value as { items?: unknown } | null | undefined)?.items
+  if (!Array.isArray(items) || lines.length === 0) return false
+  return lines.every((line) =>
+    items.some((item) => {
+      const it = item as { variant?: { id?: unknown }; quantity?: unknown } | null
+      return String(it?.variant?.id ?? '') === line.variantId && Number(it?.quantity) >= line.qty
+    })
+  )
+}
+
+/**
+ * Resolves true once AccelPay's cart frame reports a cart holding every one
+ * of `lines` (cartHoldsLines), false if it does not within `timeoutMs`. Only
+ * messages from the cart frame itself count. Used when the page reopens
+ * through the cart link: the boxes are only "in your cart" once the cart
+ * shows them, not because the link was followed.
+ */
+export function waitForCartContents(lines: CartLine[], timeoutMs = 12000): Promise<boolean> {
   return new Promise((resolve) => {
     let done = false
     const finish = (ok: boolean) => {
@@ -125,8 +142,7 @@ export function waitForCartContents(timeoutMs = 12000): Promise<boolean> {
     const onMessage = (event: MessageEvent) => {
       const frame = cartFrame()
       if (!frame || event.origin !== frame.origin || event.source !== frame.window) return
-      const action = event.data?.action
-      if (action === 'bc-add-item' || (action === 'bc-update' && Number(event.data.value) > 0)) finish(true)
+      if (event.data?.action === 'bc-add-item' && cartHoldsLines(event.data.value, lines)) finish(true)
     }
     const timer = setTimeout(() => finish(false), timeoutMs)
     window.addEventListener('message', onMessage)
@@ -143,9 +159,9 @@ export interface CartLine {
  * Add several items to the AccelPay cart without leaving the page, by posting
  * the same `bc-add` message brand.js sends from its own buttons (with a
  * quantity) to the cart iframe. Items are ADDED to whatever is already in the
- * cart. Resolves true once the cart confirms (`bc-add-item`, or a `bc-update`
- * reporting a non-empty cart), false if the iframe is missing or stays silent,
- * so the caller can fall back to a cart link. The cart can take a few seconds
+ * cart. Resolves true once the cart acknowledges holding every requested line
+ * (cartHoldsLines), false if the iframe is missing, stays silent or answers
+ * with anything else, so the caller falls back to the cart link. The cart can take a few seconds
  * to answer on a slow connection, hence the long timeout.
  * This message format is not a documented AccelPay API; the fallback covers a
  * future change to it.
@@ -175,8 +191,7 @@ export function addItemsToCart(lines: CartLine[], timeoutMs = 12000): Promise<bo
     }
     const onMessage = (event: MessageEvent) => {
       if (event.origin !== origin) return
-      const action = event.data?.action
-      if (action === 'bc-add-item' || (action === 'bc-update' && Number(event.data.value) > 0)) finish(true)
+      if (event.data?.action === 'bc-add-item' && cartHoldsLines(event.data.value, lines)) finish(true)
     }
     const timer = setTimeout(() => finish(false), timeoutMs)
     window.addEventListener('message', onMessage)

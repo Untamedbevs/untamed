@@ -87,15 +87,19 @@ export function PickYourFour({ siteNav = false }: { siteNav?: boolean }) {
       return
     }
     // Arrived through the cart-link fallback. The cart loads those boxes
-    // itself, so they are only "in your cart" once the cart says it holds
-    // them; until then the button shows it is adding. If the cart never
-    // confirms (blocked, offline), the picks go back in the slots.
+    // itself, so they are only "in your cart" once the cart shows it holds
+    // each of them; until then the button shows it is adding. If it never
+    // does (blocked, offline, refused), the picks go back in the slots.
     const linked = parseItemsParam(params.get('items'))
     const inCart = Object.values(linked).reduce((a, b) => a + b, 0)
     if (!inCart) return
     let current = true
     setAddingKey('builder')
-    waitForCartContents().then((confirmed) => {
+    const requested: CartLine[] = Object.entries(linked).map(([key, qty]) => {
+      const [listingId, variantId] = key.split('.')
+      return { listingId, variantId, qty }
+    })
+    waitForCartContents(requested).then((confirmed) => {
       if (!current) return
       setAddingKey(null)
       if (confirmed) {
