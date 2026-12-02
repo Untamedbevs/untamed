@@ -5,6 +5,56 @@ import { applyPoints } from '@/lib/rewards/ledger'
 import { CAPS } from '@/lib/rewards/program'
 import { attributionBelongsToOrder } from '@/lib/tracking/attribution-window'
 
+export type ReferralCounter = 'total_clicks' | 'consumer_signups' | 'distributor_leads' | 'paid_conversions'
+
+/**
+ * Add one to a referral counter in the database (`referral_increment_counter`,
+ * migration 00045), so two requests at once both count. Before that migration
+ * is applied it falls back to reading the value and writing it back, which is
+ * what every caller used to do.
+ */
+export async function incrementReferralCounter(
+  supabase: SupabaseClient,
+  participantId: string,
+  counter: ReferralCounter
+): Promise<void> {
+  const { error } = await supabase.rpc('referral_increment_counter', {
+    p_participant_id: participantId,
+    p_counter: counter,
+  })
+  if (!error) return
+
+  const { data: current } = await supabase
+    .from('referral_participants')
+    .select(counter)
+    .eq('id', participantId)
+    .maybeSingle()
+  if (!current) return
+  const value = ((current as unknown as Record<string, number | null>)[counter] || 0) + 1
+  await supabase.from('referral_participants').update({ [counter]: value }).eq('id', participantId)
+}
+
+/**
+ * Record a referral event that may only exist once (a signup or a lead per
+ * referred person, a conversion per sale). Returns false when the database
+ * already has it (unique indexes, migration 00045), so the caller stops
+ * instead of counting or crediting a second time.
+ */
+export async function recordReferralEventOnce(
+  supabase: SupabaseClient,
+  event: {
+    participant_id: string
+    event_type: 'consumer_signup' | 'distributor_lead' | 'paid_conversion'
+    referred_email: string | null
+    metadata?: Record<string, unknown>
+  }
+): Promise<boolean> {
+  const { error } = await supabase.from('referral_events').insert(event)
+  if (!error) return true
+  if ((error as { code?: string }).code === '23505') return false
+  throw new Error(`referral event not recorded: ${error.message}`)
+}
+
 export function isValidReferralCode(code: string): { valid: boolean; error?: string } {
   if (code.length < 2 || code.length > 20) {
     return { valid: false, error: 'Code must be 2-20 characters' }
@@ -380,27 +430,16 @@ export async function creditConsumerReferral(
       return
     }
 
-    const { data: refParticipant } = await supabase
-      .from('referral_participants')
-      .select('consumer_signups')
-      .eq('id', referrer.id)
-      .single()
+    // The event goes in first: if another request already recorded this
+    // signup, stop here, so the counter and the points can't be given twice.
+    const recorded = await recordReferralEventOnce(supabase, {
+      participant_id: referrer.id,
+      event_type: 'consumer_signup',
+      referred_email: normalizedEmail,
+    })
+    if (!recorded) return
 
-    if (!refParticipant) return
-
-    const newSignups = (refParticipant.consumer_signups || 0) + 1
-
-    await Promise.all([
-      supabase
-        .from('referral_participants')
-        .update({ consumer_signups: newSignups })
-        .eq('id', referrer.id),
-      supabase.from('referral_events').insert({
-        participant_id: referrer.id,
-        event_type: 'consumer_signup',
-        referred_email: normalizedEmail,
-      }),
-    ])
+    await incrementReferralCounter(supabase, referrer.id, 'consumer_signups')
 
     await supabase
       .from('referral_invites')
@@ -525,7 +564,8 @@ export async function creditPaidConversion(
     }
 
     // Always log the conversion event (for tracking), even for self-referrals.
-    await supabase.from('referral_events').insert({
+    // One per sale: if it is already there, this sale was handled.
+    const recorded = await recordReferralEventOnce(supabase, {
       participant_id: referrer.id,
       event_type: 'paid_conversion',
       referred_email: buyerEmail,
@@ -535,21 +575,12 @@ export async function creditPaidConversion(
         self_referral: isSelfReferral,
       },
     })
+    if (!recorded) return
 
     // Self-referrals are tracked but earn no referral reward points.
     if (isSelfReferral) return
 
-    const { data: refParticipant } = await supabase
-      .from('referral_participants')
-      .select('paid_conversions')
-      .eq('id', referrer.id)
-      .single()
-    if (!refParticipant) return
-
-    await supabase
-      .from('referral_participants')
-      .update({ paid_conversions: (refParticipant.paid_conversions || 0) + 1 })
-      .eq('id', referrer.id)
+    await incrementReferralCounter(supabase, referrer.id, 'paid_conversions')
 
     // The Program Rules (src/app/rewards/rules/page.tsx) cap the first-purchase
     // bonus at the same CAPS.REFERRAL_CREDITS_PER_YEAR friends per calendar

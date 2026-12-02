@@ -4,7 +4,12 @@ import { NextRequest, NextResponse, after } from 'next/server'
 import { RATE_LIMITS, clientIp, takeRateLimits } from '@/lib/security/rate-limit'
 import { randomUUID } from 'crypto'
 import { createAdminClient } from '@/lib/supabase/admin'
-import { resolveReferralCode, generateUniqueCode } from '@/lib/referral/helpers'
+import {
+  resolveReferralCode,
+  generateUniqueCode,
+  incrementReferralCounter,
+  recordReferralEventOnce,
+} from '@/lib/referral/helpers'
 import { REF_COOKIE_NAME } from '@/lib/referral/constants'
 import { POINTS } from '@/lib/loyalty/constants'
 import { sendAndLogEmail } from '@/lib/messaging/email-log'
@@ -247,29 +252,22 @@ export async function POST(request: NextRequest) {
         .limit(1)
         .maybeSingle()
 
-      const { data: participant } = priorLeadEvent
-        ? { data: null }
-        : await supabase
-            .from('referral_participants')
-            .select('distributor_leads')
-            .eq('id', referralParticipantId)
-            .single()
-
-      if (participant) {
-        const newLeadCount = (participant.distributor_leads || 0) + 1
-
-        await Promise.all([
-          supabase
-            .from('referral_participants')
-            .update({ distributor_leads: newLeadCount })
-            .eq('id', referralParticipantId),
-          supabase.from('referral_events').insert({
+      // The event goes in first: if two submissions race, only the one whose
+      // event is recorded bumps the referrer's counter.
+      const recorded = priorLeadEvent
+        ? false
+        : await recordReferralEventOnce(supabase, {
             participant_id: referralParticipantId,
             event_type: 'distributor_lead',
             referred_email: normalizedLeadEmail,
             metadata: { business_name: data.businessName, lead_id: lead.id },
-          }),
-        ])
+          }).catch((err) => {
+            console.error('[distributor/lead] referral event failed:', err)
+            return false
+          })
+
+      if (recorded) {
+        await incrementReferralCounter(supabase, referralParticipantId, 'distributor_leads')
 
         // Update warm-intro status if applicable
         await supabase

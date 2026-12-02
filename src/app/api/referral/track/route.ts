@@ -1,7 +1,7 @@
 import { RATE_LIMITS, clientIp, takeRateLimit } from '@/lib/security/rate-limit'
 import { NextRequest, NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/admin'
-import { resolveReferralCode } from '@/lib/referral/helpers'
+import { incrementReferralCounter, resolveReferralCode } from '@/lib/referral/helpers'
 import { REF_COOKIE_NAME, REF_COOKIE_MAX_AGE } from '@/lib/referral/constants'
 import { clip, hashIp, LIMITS, readBeaconJson } from '@/lib/tracking/beacon-limits'
 
@@ -45,29 +45,17 @@ export async function POST(request: NextRequest) {
     const ua = clip(request.headers.get('user-agent'), LIMITS.userAgent)
 
     if (counted) {
-      // Log the event and bump the click counter. The counter is incremented
-      // in the database (migration 00045) so two clicks at once both count;
-      // before that migration it falls back to the old read-then-write.
-      const [, increment] = await Promise.all([
+      // Log the event and bump the click counter (in the database, so two
+      // clicks at once both count).
+      await Promise.all([
         supabase.from('referral_events').insert({
           participant_id: participant.id,
           event_type: eventType,
           ip_hash: ipHash,
           user_agent: ua,
         }),
-        supabase.rpc('referral_increment_clicks', { p_participant_id: participant.id }),
+        incrementReferralCounter(supabase, participant.id, 'total_clicks'),
       ])
-      if (increment.error) {
-        const { data: current } = await supabase
-          .from('referral_participants')
-          .select('total_clicks')
-          .eq('id', participant.id)
-          .single()
-        await supabase
-          .from('referral_participants')
-          .update({ total_clicks: (current?.total_clicks || 0) + 1 })
-          .eq('id', participant.id)
-      }
     }
 
     const response = NextResponse.json({
