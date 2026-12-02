@@ -113,7 +113,12 @@ In order of urgency. None blocks the deploy.
    it starts video jobs on upload alongside the app; turn it off.
 5. **Vercel**, when someone with access is available: the table above.
 6. **AccelPay:** confirm whether signed webhook deliveries are available, and
-   that the retailer handles 21+ verification and ship-to restrictions.
+   that the retailer handles 21+ verification and ship-to restrictions. Also
+   confirm which sale statuses mean "paid": an order earns points (and its
+   referrer a bonus) only with `processing`, `processed`, `fulfilling`,
+   `fulfilled`, `complete`, `completed` or `paid`. Every live order has one of
+   these; any other is held ("AccelPay status does not confirm payment") and
+   staff are alerted to release it in Admin → Orders.
 7. **Staff:** the backlog on Admin's dashboard ("Needs attention"): contact
    messages, retail and creator leads, two receipts pending since June, three
    posts pending since June.
