@@ -172,15 +172,15 @@ const ARCHIVE_ITEM: NavItem = {
 /**
  * The tabs a role sees. Which pages a role may open is decided in
  * lib/auth/admin-access.ts, the same list the middleware enforces, so a tab is
- * never shown for a page the role would be turned away from. A group whose own
- * page is off limits is hidden with all its tabs.
+ * never shown for a page the role would be turned away from. A group stays
+ * while any of its tabs does, even if its own page is off limits.
  */
 function getNavItems(role: string | undefined): NavItem[] {
   // Links that leave the admin (Referral HQ, Brand Kit) are open to all staff.
   const allowed = (href: string) => !isUnder(href, '/admin') || canOpenAdminPath(role, href)
-  const items = ALL_NAV_ITEMS.filter((item) => allowed(item.href)).map((item) =>
+  const items = ALL_NAV_ITEMS.map((item) =>
     item.children ? { ...item, children: item.children.filter((c) => allowed(c.href)) } : item
-  )
+  ).filter((item) => allowed(item.href) || !!item.children?.length)
   return [
     ...items,
     ...[SYSTEM_ITEM, ...SUPER_ADMIN_ITEMS].filter((item) => allowed(item.href)),

@@ -70,3 +70,18 @@ test('admin-only and super-admin-only pages follow the sidebar', () => {
   assert.equal(canOpenAdminPath(undefined, '/admin'), false)
   assert.equal(canOpenAdminPath('', '/admin'), false)
 })
+
+test('R19: limited staff keep the Retail Leads group for the tabs they may open; only the Workbench tab is hidden', async () => {
+  const { readFileSync } = await import('node:fs')
+  const path = await import('node:path')
+  // The pages: the workbench (leads) is closed to them, the tools under it are not.
+  assert.equal(canOpenAdminPath('contractor_limited', '/admin/retail'), false)
+  for (const page of ['/admin/retail/locations', '/admin/retail/performance']) {
+    assert.equal(canOpenAdminPath('contractor_limited', page), true, page)
+  }
+  // The sidebar (a client layout the test loader cannot run): a group is kept while any of its
+  // tabs is allowed, after the tabs are filtered, instead of being dropped with its own page.
+  const layout = readFileSync(path.resolve(import.meta.dirname, '../src/app/admin/layout.tsx'), 'utf8')
+  const body = layout.slice(layout.indexOf('function getNavItems'), layout.indexOf('function isCurrent'))
+  assert.match(body, /\.filter\(\(c\) => allowed\(c\.href\)\)[\s\S]*\.filter\(\(item\) => allowed\(item\.href\) \|\| !!item\.children\?\.length\)/)
+})
