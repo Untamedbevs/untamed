@@ -38,6 +38,10 @@ const MAX_HINT_AGE_SECONDS = 30 * 24 * HOUR
  * caller, so they are capped site-wide. Real traffic is a handful an hour.
  */
 const LOOKUPS = { bucket: 'webhook:verify-sale', limit: 60, windowSeconds: 10 * 60 }
+/** Requests to AccelPay one window of one lookup may make, however full its pages. */
+const MAX_REQUESTS_PER_WINDOW = 3
+/** How long a whole lookup may take; past it the delivery is answered 503 and sent again. */
+const LOOKUP_BUDGET_MS = 20_000
 
 function sameId(a: unknown, b: unknown): boolean {
   return a !== null && a !== undefined && String(a) === String(b)
@@ -64,9 +68,10 @@ export async function lookUpSale(
   }
   windows.push([nowSeconds - RECENT_WINDOW_SECONDS, nowSeconds])
 
+  const deadline = Date.now() + LOOKUP_BUDGET_MS
   try {
     for (const [startTime, endTime] of windows) {
-      const { sales } = await fetchWindow({ startTime, endTime })
+      const { sales } = await fetchWindow({ startTime, endTime, maxRequests: MAX_REQUESTS_PER_WINDOW, deadline })
       const match = sales.find((sale) => sameId(sale?.id, saleId))
       if (match) return { state: 'found', sale: match }
     }

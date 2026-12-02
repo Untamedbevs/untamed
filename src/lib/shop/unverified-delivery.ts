@@ -12,7 +12,8 @@ import { NextResponse } from 'next/server'
 import { parseAccelPaySale, type ParsedSale } from '@/lib/loyalty/orders'
 import { dayKey, raiseOpsAlert } from '@/lib/ops/alerts'
 import { RATE_LIMITS, clientIp, takeRateLimit } from '@/lib/security/rate-limit'
-import { lookUpSale } from '@/lib/shop/verify-sale'
+import { lookUpSale, type SaleLookup } from '@/lib/shop/verify-sale'
+import { accelPayConfigured } from '@/lib/shop/accelpay-api'
 
 /** An unauthenticated caller is told the delivery was received, and nothing else. */
 const RECEIVED = () => NextResponse.json({ ok: true })
@@ -27,13 +28,21 @@ export type Confirmed =
   | { confirmed: true; sale: ParsedSale }
   | { confirmed: false; response: NextResponse }
 
+/** A real delivery is worth sending again; a forged one gains nothing. */
+const SEND_AGAIN = () => NextResponse.json({ error: 'Try again later' }, { status: 503 })
+
 /**
  * Confirm the sale an unauthenticated delivery names. `claimed` is what the
  * post says; only its sale id (and its time, to narrow the search) are used.
+ * `ip` is the sender's address: each address gets its own share of the
+ * site's lookups, so one source cannot use them all up.
  */
-export async function confirmWithAccelPay(scope: string, claimed: ParsedSale): Promise<Confirmed> {
+export async function confirmWithAccelPay(scope: string, claimed: ParsedSale, ip: string | null): Promise<Confirmed> {
   const claimedAt = Number((claimed.raw as { createdAt?: unknown } | null | undefined)?.createdAt)
-  const lookup = await lookUpSale(claimed.saleId, Number.isFinite(claimedAt) ? claimedAt : null)
+  const lookup: SaleLookup =
+    accelPayConfigured() && !(await takeRateLimit(RATE_LIMITS.verifySalePerIp, ip || 'unknown'))
+      ? { state: 'limited' }
+      : await lookUpSale(claimed.saleId, Number.isFinite(claimedAt) ? claimedAt : null)
 
   if (lookup.state === 'found') {
     const sale = parseAccelPaySale(lookup.sale)
@@ -61,19 +70,28 @@ export async function confirmWithAccelPay(scope: string, claimed: ParsedSale): P
       details: { saleId: claimed.saleId, error: lookup.message.slice(0, 300) },
       dedupeKey: dayKey('webhook-unverified:lookup-error'),
     })
-    // A real delivery is worth sending again; a forged one gains nothing.
-    return { confirmed: false, response: NextResponse.json({ error: 'Try again later' }, { status: 503 }) }
+    return { confirmed: false, response: SEND_AGAIN() }
   }
 
-  // not_found, limited, or a record that did not parse: stored, not credited.
+  if (lookup.state === 'limited') {
+    await raiseOpsAlert({
+      kind: 'order',
+      severity: 'warning',
+      scope,
+      message:
+        'Unauthenticated order deliveries are arriving faster than they can be confirmed with AccelPay. They are stored and not credited yet; AccelPay is asked to send each one again, and the hourly reconcile picks up completed orders.',
+      details: { saleId: claimed.saleId, state: lookup.state },
+      dedupeKey: dayKey('webhook-unverified:limited'),
+    })
+    return { confirmed: false, response: SEND_AGAIN() }
+  }
+
+  // not_found, or a record that did not parse: stored, not credited.
   await raiseOpsAlert({
     kind: 'order',
     severity: 'warning',
     scope,
-    message:
-      lookup.state === 'limited'
-        ? 'Unauthenticated order deliveries are arriving faster than they can be confirmed with AccelPay. They are stored and not credited; the hourly reconcile picks up real orders.'
-        : 'An unauthenticated order delivery named a sale AccelPay does not list. It was stored and nothing was credited.',
+    message: 'An unauthenticated order delivery named a sale AccelPay does not list. It was stored and nothing was credited.',
     details: { saleId: claimed.saleId, state: lookup.state },
     dedupeKey: dayKey(`webhook-unverified:${lookup.state}`),
   })

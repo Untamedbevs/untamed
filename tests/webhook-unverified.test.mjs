@@ -9,6 +9,7 @@ import { installPointsFunctions } from '../docs/statecharts/replay/order-points/
 const ordersWebhook = await import('@/app/api/webhooks/untamed-orders/route')
 const fulfillment = await import('@/app/api/webhooks/untamed-order-fulfillment/route')
 const { lookUpSale } = await import('@/lib/shop/verify-sale')
+const { fetchRecentSales, fetchSalesInWindow, SALES_PAGE_LIMIT } = await import('@/lib/shop/accelpay-api')
 
 const quiet = async (fn) => {
   const { warn, error, log } = console
@@ -133,10 +134,10 @@ test('lookups made on unauthenticated word are capped, per address and site-wide
   db = setup([structuredClone(MEMBER)])
   db.functions.rate_limit_take = (fake, args) => args.p_bucket !== 'webhook:verify-sale'
   await withAccelPay([sale(4242)], async (asked) => {
-    assert.equal((await deliver(ordersWebhook, sale(4242))).status, 200)
+    assert.equal((await deliver(ordersWebhook, sale(4242))).status, 503, 'R2: AccelPay is asked to send it again')
     assert.equal(asked.length, 0)
   })
-  assert.deepEqual(db.tables.loyalty_orders, [], 'not credited; the hourly reconcile picks real orders up')
+  assert.deepEqual(db.tables.loyalty_orders, [], 'not credited now; the redelivery or the hourly reconcile does it')
 }))
 
 test('with the secret set and given, the delivery is used as sent, without asking AccelPay', () => quiet(() => withEnv({ NODE_ENV: 'production', ACCELPAY_WEBHOOK_SECRET: 'hook-secret', ACCELPAY_API_TOKEN: 'api-token' }, async () => {
@@ -155,11 +156,12 @@ test('the lookup searches near the time the post claims first, then the last two
   const fetchWindow = async (opts) => { windows.push(opts); return { sales: [], truncated: false, requests: 1 } }
   const now = Date.parse('2026-12-01T12:00:00Z')
   const nowS = now / 1000
+  const span = () => windows.map(({ startTime, endTime }) => ({ startTime, endTime }))
   assert.deepEqual(await lookUpSale(5, nowS - 3600, fetchWindow, now), { state: 'not_found' })
-  assert.deepEqual(windows, [{ startTime: nowS - 3600 - 7200, endTime: nowS }, { startTime: nowS - 48 * 3600, endTime: nowS }])
+  assert.deepEqual(span(), [{ startTime: nowS - 3600 - 7200, endTime: nowS }, { startTime: nowS - 48 * 3600, endTime: nowS }])
   windows.length = 0
   await lookUpSale(5, nowS - 400 * 86400, fetchWindow, now)
-  assert.deepEqual(windows, [{ startTime: nowS - 48 * 3600, endTime: nowS }], 'a claimed time a year back is ignored')
+  assert.deepEqual(span(), [{ startTime: nowS - 48 * 3600, endTime: nowS }], 'a claimed time a year back is ignored')
   const found = await lookUpSale(5, null, async () => ({ sales: [{ id: '5', status: 'x' }], truncated: false, requests: 1 }), now)
   assert.equal(found.state, 'found')
 }))
@@ -177,4 +179,52 @@ test('R4: a delivery that could not be authenticated is stored under its own sou
     fulfillment.POST(jsonRequest('https://site.test/api/webhooks/untamed-order-fulfillment?token=hook-secret', { body: shipment }))
   ))
   assert.equal(db.tables.webhook_events.at(-1).source, 'untamed-order-fulfillment', 'an authenticated one keeps the plain source')
+}))
+
+test('R2: each address has its own share of lookups, so one source cannot use up the site\'s', () => unsigned({ ACCELPAY_API_TOKEN: 'api-token' }, async () => {
+  const db = setup([structuredClone(MEMBER)])
+  const taken = []
+  db.functions.rate_limit_take = (fake, args) => { taken.push([args.p_bucket, args.p_key]); return args.p_bucket !== 'webhook:verify-sale:ip' }
+  await withAccelPay([sale(4242)], async (asked) => {
+    assert.equal((await deliver(ordersWebhook, sale(4242))).status, 503)
+    assert.equal(asked.length, 0)
+  })
+  assert.ok(taken.some(([bucket]) => bucket === 'webhook:verify-sale:ip'), 'counted per address (stored hashed)')
+  assert.equal(taken.some(([bucket]) => bucket === 'webhook:verify-sale'), false, 'the site-wide allowance is not spent once the address is over its share')
+  assert.deepEqual(db.tables.loyalty_orders, [])
+}))
+
+test('R2: a call to AccelPay that hangs is given up after a bounded time', () => quiet(() => withEnv({ ACCELPAY_API_TOKEN: 'api-token' }, async () => {
+  const real = globalThis.fetch
+  let signal = null
+  globalThis.fetch = (url, init) => new Promise((resolve, reject) => {
+    signal = init?.signal
+    signal?.addEventListener('abort', () => reject(signal.reason))
+  })
+  try {
+    await assert.rejects(fetchRecentSales({ startTime: 1, endTime: 2, timeoutMs: 20 }), /timed out/)
+    assert.ok(signal, 'every request carries a time limit')
+  } finally {
+    globalThis.fetch = real
+  }
+})))
+
+test('R2: one lookup makes a bounded number of requests to AccelPay, however full the pages', () => unsigned({ ACCELPAY_API_TOKEN: 'api-token' }, async () => {
+  const full = Array.from({ length: SALES_PAGE_LIMIT }, (_, i) => ({ id: i + 1 }))
+  let calls = 0
+  const capped = await fetchSalesInWindow({ startTime: 0, endTime: 1_000_000, maxRequests: 5 }, async () => { calls++; return full })
+  assert.equal(calls, 5)
+  assert.equal(capped.truncated, true)
+
+  setup()
+  const asked = []
+  await lookUpSale(5, null, async (opts) => { asked.push(opts); return { sales: [], truncated: false, requests: 1 } })
+  assert.ok(asked.length > 0)
+  for (const opts of asked) {
+    assert.ok(opts.maxRequests > 0 && opts.maxRequests <= 4, 'a cap on requests per window')
+    assert.ok(opts.deadline > Date.now() && opts.deadline <= Date.now() + 30_000, 'and a deadline for the whole lookup')
+  }
+  // A lookup that runs out of time is an error (503: send it again), not "not found".
+  const late = await fetchSalesInWindow({ startTime: 0, endTime: 10, deadline: Date.now() - 1 }, async () => full).catch((err) => err)
+  assert.match(String(late), /ran out of time/)
 }))

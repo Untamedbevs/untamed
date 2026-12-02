@@ -22,16 +22,26 @@ export function accelPayBrandId(): string {
   return process.env.ACCELPAY_BRAND_ID || DEFAULT_BRAND_ID
 }
 
+/** How long one request to AccelPay may take before it is given up. */
+export const REQUEST_TIMEOUT_MS = 15_000
+
+function isTimeout(err: unknown): boolean {
+  const name = (err as { name?: unknown } | null)?.name
+  return name === 'TimeoutError' || name === 'AbortError'
+}
+
 /**
  * Fetch recent sales for the brand. `startTime`/`endTime` are UTC unix seconds.
  * Returns the raw sale records (shape per AccelPay; pass each through
- * parseAccelPaySale before crediting).
+ * parseAccelPaySale before crediting). A request that takes longer than
+ * `timeoutMs` (REQUEST_TIMEOUT_MS) is given up and throws.
  */
 export async function fetchRecentSales(opts: {
   startTime?: number
   endTime?: number
   saleStatus?: string
   limit?: number
+  timeoutMs?: number
 } = {}): Promise<AccelPayJson[]> {
   const token = process.env.ACCELPAY_API_TOKEN
   if (!token) throw new Error('ACCELPAY_API_TOKEN is not set')
@@ -43,20 +53,34 @@ export async function fetchRecentSales(opts: {
   params.set('limit', String(opts.limit ?? 150))
 
   const url = `${apiBase()}/v1/brands/${accelPayBrandId()}/sales?${params.toString()}`
-  const res = await fetch(url, {
-    headers: {
-      Authorization: `Bearer ${token}`,
-      Accept: 'application/json',
-    },
-    cache: 'no-store',
-  })
+  const timeoutMs = Math.max(1, opts.timeoutMs ?? REQUEST_TIMEOUT_MS)
+  const timedOut = () => new Error(`AccelPay sales fetch timed out after ${timeoutMs} ms`)
+  let res: Response
+  try {
+    res = await fetch(url, {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/json',
+      },
+      cache: 'no-store',
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+  } catch (err) {
+    throw isTimeout(err) ? timedOut() : err
+  }
 
   if (!res.ok) {
     const text = await res.text().catch(() => '')
     throw new Error(`AccelPay sales fetch failed (${res.status}): ${text.slice(0, 300)}`)
   }
 
-  const data = await res.json().catch(() => null)
+  let data: AccelPayJson | null = null
+  try {
+    data = await res.json()
+  } catch (err) {
+    // A body cut off by the time limit is a failure, never "no sales".
+    if (isTimeout(err)) throw timedOut()
+  }
   // Be liberal about the envelope: array, {sales}, {data}, or {results}.
   if (Array.isArray(data)) return data
   if (Array.isArray(data?.sales)) return data.sales
@@ -83,9 +107,13 @@ export interface SalesWindow {
  * most SALES_PAGE_LIMIT per request and its paging is not documented, so a
  * window that comes back full is split in half and each half fetched again,
  * until every piece fits. `fetchPage` is replaceable for tests.
+ *
+ * `maxRequests` caps the requests made (what is left unread makes the result
+ * `truncated`); `deadline` (ms since the epoch) ends the whole fetch with an
+ * error once it passes, and shortens each request's time limit to fit.
  */
 export async function fetchSalesInWindow(
-  opts: { startTime: number; endTime: number; saleStatus?: string },
+  opts: { startTime: number; endTime: number; saleStatus?: string; maxRequests?: number; deadline?: number },
   fetchPage: typeof fetchRecentSales = fetchRecentSales
 ): Promise<SalesWindow> {
   const seen = new Map<string, AccelPayJson>()
@@ -93,8 +121,20 @@ export async function fetchSalesInWindow(
   let requests = 0
 
   async function visit(startTime: number, endTime: number, depth: number): Promise<void> {
+    if (opts.maxRequests !== undefined && requests >= opts.maxRequests) {
+      truncated = true
+      return
+    }
+    const left = opts.deadline === undefined ? undefined : opts.deadline - Date.now()
+    if (left !== undefined && left <= 0) throw new Error('AccelPay sales fetch ran out of time')
     requests++
-    const page = await fetchPage({ startTime, endTime, saleStatus: opts.saleStatus, limit: SALES_PAGE_LIMIT })
+    const page = await fetchPage({
+      startTime,
+      endTime,
+      saleStatus: opts.saleStatus,
+      limit: SALES_PAGE_LIMIT,
+      ...(left !== undefined ? { timeoutMs: Math.min(left, REQUEST_TIMEOUT_MS) } : {}),
+    })
     const full = page.length >= SALES_PAGE_LIMIT
     if (!full || endTime - startTime <= MIN_WINDOW_SECONDS || depth >= MAX_SPLIT_DEPTH) {
       if (full) truncated = true

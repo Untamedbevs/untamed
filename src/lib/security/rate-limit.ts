@@ -156,6 +156,12 @@ export const RATE_LIMITS = {
    * is held to this.
    */
   unverifiedWebhookPerIp: { bucket: 'webhook:unverified:ip', limit: 120, windowSeconds: 10 * 60 },
+  /**
+   * Of those, the ones one address may have confirmed with AccelPay. The site
+   * as a whole may make 60 lookups per ten minutes (lib/shop/verify-sale.ts);
+   * this keeps one source from using them all.
+   */
+  verifySalePerIp: { bucket: 'webhook:verify-sale:ip', limit: 20, windowSeconds: 10 * 60 },
   /** "A page crashed in my browser" reports: per visitor, and for the whole site per day. */
   clientErrorPerIp: { bucket: 'client-error:ip', limit: 10, windowSeconds: HOUR },
   clientErrorAlertsPerDay: { bucket: 'client-error:all', limit: 50, windowSeconds: DAY },

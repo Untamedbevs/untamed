@@ -6,6 +6,7 @@ import { accelPayWebhookTrust } from '@/lib/shop/webhook-auth'
 import { confirmWithAccelPay, unverifiedDeliveryAllowed } from '@/lib/shop/unverified-delivery'
 import { sendOrderPurchaseToMeta } from '@/lib/tracking/order-meta-purchase'
 import { reportError } from '@/lib/ops/alerts'
+import { clientIp } from '@/lib/security/rate-limit'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -59,7 +60,7 @@ export async function POST(request: NextRequest) {
 
   if (unverified) {
     // From here on `sale` is AccelPay's record of the sale, not the post's.
-    const confirmed = await confirmWithAccelPay(SCOPE, sale)
+    const confirmed = await confirmWithAccelPay(SCOPE, sale, clientIp(request.headers))
     if (!confirmed.confirmed) return confirmed.response
     sale = confirmed.sale
   }
