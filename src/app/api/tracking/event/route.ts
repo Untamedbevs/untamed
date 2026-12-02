@@ -1,3 +1,4 @@
+import { RATE_LIMITS, clientIp, takeRateLimit } from '@/lib/security/rate-limit'
 import { NextRequest, NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { readBeaconJson, boundedEventData, cleanId, clip, LIMITS } from '@/lib/tracking/beacon-limits'
@@ -7,6 +8,9 @@ export async function POST(request: NextRequest) {
     const read = await readBeaconJson(request)
     if (read.tooLarge) {
       return NextResponse.json({ error: 'Payload too large' }, { status: 413 })
+    }
+    if (!(await takeRateLimit(RATE_LIMITS.trackingPerIp, clientIp(request.headers)))) {
+      return NextResponse.json({ error: 'Too many requests' }, { status: 429 })
     }
     const body = (read.body ?? {}) as Record<string, unknown>
     const visitorId = cleanId(body?.visitorId)

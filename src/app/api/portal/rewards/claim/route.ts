@@ -1,3 +1,5 @@
+import { raiseOpsAlert } from '@/lib/ops/alerts'
+import { settings } from '@/lib/settings'
 import { NextRequest, NextResponse } from 'next/server'
 import { resolveMember } from '@/lib/auth/resolve-member'
 import { createAdminClient } from '@/lib/supabase/admin'
@@ -132,14 +134,22 @@ export async function POST(request: NextRequest) {
     try {
       await sendAndLogEmail({
         fromAlias: 'loyalty',
-        to: 'loyalty@untamedbeverages.com',
+        to: settings.notify.loyalty(),
         subject: `Reward claimed: ${name} → ${reward.name}`,
         html: `<p><strong>${escapeHtml(String(name))}</strong> (${escapeHtml(String(fresh!.email))}) reached <strong>${escapeHtml(String(milestone.title))}</strong> (${escapeHtml(milestone.points.toLocaleString('en-US'))} points) and claimed <strong>${escapeHtml(String(reward.name))}</strong> (${escapeHtml(formatValue(reward.value_cents))}).</p><p>Fulfill it in <a href="${process.env.NEXT_PUBLIC_SITE_URL || ''}/admin/rewards">Admin → Rewards Program → Claims</a>.</p>`,
         text: `${name} (${fresh!.email}) reached ${milestone.title} and claimed ${reward.name} (${formatValue(reward.value_cents)}). Fulfill it in Admin > Rewards Program > Claims.`,
         loyaltyMemberId: fresh!.id,
       })
     } catch (emailErr) {
-      console.warn('[portal/rewards/claim] Staff email failed:', emailErr)
+      // The claim is saved and listed in Admin -> Rewards Program -> Claims.
+      await raiseOpsAlert({
+        kind: 'other',
+        severity: 'warning',
+        scope: 'api/portal/rewards/claim',
+        message: `A member claimed ${reward.name}, but the staff notification email failed. The claim is waiting in Admin > Rewards Program > Claims.`,
+        details: { claimId: claim.id, error: emailErr instanceof Error ? emailErr.message : String(emailErr) },
+        dedupeKey: `claim-notice:${claim.id}`,
+      })
     }
 
     return NextResponse.json({ claim })

@@ -1,3 +1,4 @@
+import { RATE_LIMITS, clientIp, takeRateLimit } from '@/lib/security/rate-limit'
 import { NextRequest, NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { resolveReferralCode } from '@/lib/referral/helpers'
@@ -67,6 +68,20 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'Valid saleId is required' }, { status: 400 })
   }
 
+  // The first post for a sale id is the only one that counts, so posting sale
+  // ids in bulk ahead of real sales would block the buyers' own posts. AccelPay
+  // sale ids are shared by every brand it serves (about 33,000 ids pass for
+  // each Untamed order), so a per-IP limit makes that impractical. A buyer's
+  // browser posts once per order.
+  //
+  // Requiring the order to exist first was considered and rejected: on the live
+  // site every one of 122 real posts arrived BEFORE its order row (about five
+  // minutes on average, since the browser posts at checkout and the webhook
+  // follows), so that rule would have discarded all order attribution.
+  if (!(await takeRateLimit(RATE_LIMITS.orderAttributionPerIp, clientIp(request.headers)))) {
+    return NextResponse.json({ error: 'Too many requests' }, { status: 429 })
+  }
+
   // The client's visitor id is a crypto.randomUUID; anything else is dropped.
   const rawVisitorId = typeof body.visitorId === 'string' ? body.visitorId.trim() : ''
   const visitorFingerprint = isUuid(rawVisitorId) ? rawVisitorId : null
@@ -79,7 +94,7 @@ export async function POST(request: NextRequest) {
     fbp: text(body.fbp, 200),
     fbc: text(body.fbc, 500),
     event_source_url: text(body.pageUrl, 1000),
-    client_ip: text(request.headers.get('x-forwarded-for')?.split(',')[0], 100),
+    client_ip: text(clientIp(request.headers), 100),
     client_user_agent: text(request.headers.get('user-agent'), 1000),
   }
 

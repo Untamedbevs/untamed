@@ -53,6 +53,8 @@ import {
   Settings,
   Contact,
   ShoppingBag,
+  Inbox,
+  Activity,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { canOpenAdminPath, isUnder } from '@/lib/auth/admin-access'
@@ -63,14 +65,17 @@ type NavItem = {
   href: string
   label: string
   icon: LucideIcon
-  children?: { href: string; label: string; icon: LucideIcon }[]
+  /** Work-queue keys (lib/ops/work-queue.ts) whose waiting items are shown as a count on this tab. */
+  queues?: string[]
+  children?: { href: string; label: string; icon: LucideIcon; queues?: string[] }[]
 }
 
 const ALL_NAV_ITEMS: NavItem[] = [
   { href: '/admin', label: 'Dashboard', icon: LayoutDashboard },
-  { href: '/admin/loyalty', label: 'Loyalty', icon: Trophy },
-  { href: '/admin/orders', label: 'Orders', icon: ShoppingBag },
-  { href: '/admin/ugc', label: 'UGC', icon: Camera },
+  { href: '/admin/loyalty', label: 'Loyalty', icon: Trophy, queues: ['receipts', 'redemptions'] },
+  { href: '/admin/orders', label: 'Orders', icon: ShoppingBag, queues: ['heldOrders'] },
+  { href: '/admin/contact', label: 'Contact', icon: Inbox, queues: ['contact'] },
+  { href: '/admin/ugc', label: 'UGC', icon: Camera, queues: ['ugc'] },
   { href: '/admin/referrals', label: 'Referrals', icon: Share2 },
   { href: '/referral-hq', label: 'Referral HQ', icon: Compass },
   { href: '/admin/view-as', label: 'View As', icon: Eye },
@@ -79,9 +84,9 @@ const ALL_NAV_ITEMS: NavItem[] = [
     label: 'Rewards Program',
     icon: Gem,
     children: [
-      { href: '/admin/rewards', label: 'Trail & Rewards', icon: Gem },
+      { href: '/admin/rewards', label: 'Trail & Rewards', icon: Gem, queues: ['claims'] },
       { href: '/admin/promotions', label: 'Hunts', icon: Crosshair },
-      { href: '/admin/promotions/review', label: 'Review queue', icon: ClipboardCheck },
+      { href: '/admin/promotions/review', label: 'Review queue', icon: ClipboardCheck, queues: ['hunts'] },
     ],
   },
   {
@@ -89,14 +94,14 @@ const ALL_NAV_ITEMS: NavItem[] = [
     label: 'Retail Leads',
     icon: Building2,
     children: [
-      { href: '/admin/retail', label: 'Workbench', icon: Building2 },
+      { href: '/admin/retail', label: 'Workbench', icon: Building2, queues: ['retailLeads'] },
       { href: '/admin/retail/locations', label: 'Locations', icon: MapPin },
       { href: '/admin/retail/performance', label: 'Performance', icon: BarChart3 },
       { href: '/admin/retail/ads', label: 'Meta Ads', icon: Megaphone },
       { href: '/admin/retail/utm-builder', label: 'UTM Builder', icon: Link2 },
     ],
   },
-  { href: '/admin/influencers', label: 'Creators', icon: Sparkles },
+  { href: '/admin/influencers', label: 'Creators', icon: Sparkles, queues: ['creatorLeads'] },
   {
     href: '/admin/crm',
     label: 'CRM',
@@ -125,6 +130,9 @@ const ALL_NAV_ITEMS: NavItem[] = [
     ],
   },
 ]
+
+/** Job health, alerts and settings. Admins only (lib/auth/admin-access.ts). */
+const SYSTEM_ITEM: NavItem = { href: '/admin/system', label: 'System', icon: Activity, queues: ['alerts'] }
 
 const SUPER_ADMIN_ITEMS: NavItem[] = [
   { href: '/admin/staff', label: 'Staff', icon: Users },
@@ -172,7 +180,12 @@ function getNavItems(role: string | undefined): NavItem[] {
   const items = ALL_NAV_ITEMS.filter((item) => allowed(item.href)).map((item) =>
     item.children ? { ...item, children: item.children.filter((c) => allowed(c.href)) } : item
   )
-  return [...items, ...SUPER_ADMIN_ITEMS.filter((item) => allowed(item.href)), libraryItem(role), ARCHIVE_ITEM]
+  return [
+    ...items,
+    ...[SYSTEM_ITEM, ...SUPER_ADMIN_ITEMS].filter((item) => allowed(item.href)),
+    libraryItem(role),
+    ARCHIVE_ITEM,
+  ]
 }
 
 /** A tab is current on its own page; a group is current on any of its pages, even ones outside its own path (Hunts, Library, Archive). */
@@ -185,6 +198,25 @@ function isCurrent(item: NavItem, pathname: string): boolean {
 function currentChild(item: NavItem, pathname: string): string | null {
   const matches = (item.children ?? []).filter((child) => isUnder(pathname, child.href))
   return matches.sort((a, b) => b.href.length - a.href.length)[0]?.href ?? null
+}
+
+/** Waiting items for a tab: its own queues plus its children's. */
+function waitingFor(item: NavItem | NonNullable<NavItem['children']>[number], counts: Record<string, number>): number {
+  const own = (item.queues ?? []).reduce((sum, key) => sum + (counts[key] ?? 0), 0)
+  const children = 'children' in item ? (item.children ?? []).reduce((sum, child) => sum + waitingFor(child, counts), 0) : 0
+  return own + children
+}
+
+function WaitingBadge({ count }: { count: number }) {
+  if (count <= 0) return null
+  return (
+    <span
+      className="ml-auto shrink-0 rounded-full bg-[#FF8C2A] px-1.5 py-0.5 text-[10px] font-bold leading-none text-black"
+      aria-label={`${count} waiting`}
+    >
+      {count > 99 ? '99+' : count}
+    </span>
+  )
 }
 
 const COLLAPSED_KEY = 'ut-admin-sidebar-collapsed'
@@ -201,6 +233,8 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
   const [staff, setStaff] = useState<{ full_name: string; role: string } | null>(null)
   // Until the role is known, the nav shows placeholders rather than a list missing the admin-only tabs.
   const [staffLoaded, setStaffLoaded] = useState(false)
+  // How many items wait in each work queue, shown as counts on the tabs.
+  const [waiting, setWaiting] = useState<Record<string, number>>({})
   const onLogin = pathname === '/admin/login'
   const role = staff?.role
 
@@ -228,6 +262,22 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
       subscription.unsubscribe()
     }
   }, [onLogin])
+
+  // Refresh the waiting counts on arrival and as staff move between pages.
+  useEffect(() => {
+    if (onLogin) return
+    let current = true
+    fetch('/api/admin/work-queue')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { queues?: { key: string; count: number }[] } | null) => {
+        if (!current || !data?.queues) return
+        setWaiting(Object.fromEntries(data.queues.map((queue) => [queue.key, queue.count])))
+      })
+      .catch(() => {})
+    return () => {
+      current = false
+    }
+  }, [onLogin, pathname])
 
   // Remember the collapsed sidebar between visits (read after mount so server and client render the same).
   useEffect(() => {
@@ -379,6 +429,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
                   >
                     <Icon className="w-5 h-5 shrink-0" />
                     <span className="flex-1">{item.label}</span>
+                    {!open && <WaitingBadge count={waitingFor(item, waiting)} />}
                     <ChevronDown
                       className={cn('w-3.5 h-3.5 shrink-0 transition-transform duration-200', !open && '-rotate-90')}
                     />
@@ -400,6 +451,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
                           >
                             <ChildIcon className="w-4 h-4 shrink-0" />
                             {child.label}
+                            <WaitingBadge count={waitingFor(child, waiting)} />
                           </Link>
                         )
                       })}
@@ -420,6 +472,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
               >
                 <Icon className="w-5 h-5 shrink-0" />
                 {!compact && item.label}
+                {!compact && <WaitingBadge count={waitingFor(item, waiting)} />}
               </Link>
             )
           })}
@@ -469,7 +522,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
             <Menu className="w-5 h-5" />
           </button>
           <h2 className="ad-title text-lg font-semibold uppercase tracking-wider">
-            {[...ALL_NAV_ITEMS, ...SUPER_ADMIN_ITEMS, libraryItem('super_admin'), ARCHIVE_ITEM].find((item) => isCurrent(item, pathname))?.label || 'Admin'}
+            {[...ALL_NAV_ITEMS, SYSTEM_ITEM, ...SUPER_ADMIN_ITEMS, libraryItem('super_admin'), ARCHIVE_ITEM].find((item) => isCurrent(item, pathname))?.label || 'Admin'}
           </h2>
         </header>
         {/* Archived tabs keep their original look. */}

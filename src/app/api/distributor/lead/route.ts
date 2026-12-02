@@ -1,3 +1,5 @@
+import { raiseOpsAlert } from '@/lib/ops/alerts'
+import { settings } from '@/lib/settings'
 import { NextRequest, NextResponse, after } from 'next/server'
 import { RATE_LIMITS, clientIp, takeRateLimits } from '@/lib/security/rate-limit'
 import { randomUUID } from 'crypto'
@@ -11,8 +13,6 @@ import { resolveLeadAttribution } from '@/lib/tracking/lead-attribution'
 import { fbcFromFbclid, sendMetaCapiEvent } from '@/lib/tracking/meta-capi'
 import { z } from 'zod'
 import { isUuid } from '@/lib/tracking/attribution-window'
-
-const LEAD_NOTIFY_EMAIL = 'joe.colella@untamedbeverages.com'
 
 const BUSINESS_TYPE_LABELS: Record<string, string> = {
   bar_restaurant: 'Bar / Restaurant',
@@ -211,7 +211,8 @@ export async function POST(request: NextRequest) {
     // lead submission itself.
     try {
       await sendAndLogEmail({
-        to: LEAD_NOTIFY_EMAIL,
+        // NOTIFY_LEAD_RECIPIENTS, or the sales inbox this always went to.
+        to: settings.notify.leads(),
         replyTo: data.email,
         subject: `New Retail Lead: ${data.businessName}`,
         html: renderLeadNotificationHtml(data),
@@ -220,7 +221,16 @@ export async function POST(request: NextRequest) {
         distributorLeadId: lead.id,
       })
     } catch (emailErr) {
-      console.error('[distributor/lead] Notification email failed:', emailErr)
+      // The lead is saved and listed in Admin -> Retail Leads; make sure
+      // someone learns the email never arrived.
+      await raiseOpsAlert({
+        kind: 'other',
+        severity: 'warning',
+        scope: 'api/distributor/lead',
+        message: 'A retail lead was saved but the notification email failed. It is waiting in Admin > Retail Leads.',
+        details: { leadId: lead.id, error: emailErr instanceof Error ? emailErr.message : String(emailErr) },
+        dedupeKey: `lead-notice:${lead.id}`,
+      })
     }
 
     // Credit referrer (counter + event only -- referral points are reserved

@@ -1,3 +1,4 @@
+import { RATE_LIMITS, takeRateLimit } from '@/lib/security/rate-limit'
 import { NextRequest, NextResponse } from 'next/server'
 import { PutObjectCommand } from '@aws-sdk/client-s3'
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
@@ -82,6 +83,14 @@ export async function POST(request: NextRequest) {
     const member = await resolveMember()
     if (!member) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    }
+
+    // Each call hands out a signed URL that can put a file in the bucket.
+    if (!(await takeRateLimit(RATE_LIMITS.uploadSlotsPerMember, member.authUserId))) {
+      return NextResponse.json(
+        { error: 'Too many uploads in a short time. Please try again in an hour.' },
+        { status: 429 }
+      )
     }
 
     const { filename, contentType, folder, size } = await request.json()

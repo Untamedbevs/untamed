@@ -24,6 +24,24 @@ interface DashboardStats {
   creatorLeads: number
 }
 
+interface WaitingQueue {
+  key: string
+  label: string
+  count: number
+  href: string
+  oldest: string | null
+}
+
+/** "3 days", "5 hours": how long the oldest item in a queue has waited. */
+function waitedFor(iso: string | null): string {
+  if (!iso) return ''
+  const hours = Math.floor((Date.now() - new Date(iso).getTime()) / 3_600_000)
+  if (hours < 1) return 'under an hour'
+  if (hours < 48) return `${hours} hour${hours === 1 ? '' : 's'}`
+  const days = Math.floor(hours / 24)
+  return `${days} days`
+}
+
 interface RecentIdea {
   id: string
   title: string
@@ -62,6 +80,15 @@ export default function AdminDashboard() {
   const [recentIdeas, setRecentIdeas] = useState<RecentIdea[]>([])
   const [upcomingCampaigns, setUpcomingCampaigns] = useState<UpcomingCampaign[]>([])
   const [loading, setLoading] = useState(true)
+  const [waiting, setWaiting] = useState<WaitingQueue[]>([])
+
+  // What is waiting for a person, first: messages, leads, reviews, rewards to ship.
+  useEffect(() => {
+    fetch('/api/admin/work-queue')
+      .then((res) => (res.ok ? res.json() : { queues: [] }))
+      .then((data: { queues?: WaitingQueue[] }) => setWaiting((data.queues || []).filter((queue) => queue.count > 0)))
+      .catch(() => {})
+  }, [])
 
   useEffect(() => {
     async function loadDashboard() {
@@ -161,6 +188,32 @@ export default function AdminDashboard() {
 
   return (
     <div className="space-y-8">
+      {waiting.length > 0 && (
+        <section aria-label="Needs attention" className="bg-[#141414] border border-[#FF8C2A]/40 rounded-2xl p-6">
+          <h2 className="flex items-center gap-2 text-sm font-semibold uppercase tracking-wider text-[#FF8C2A] mb-4">
+            <Clock className="w-4 h-4" />
+            Needs attention
+          </h2>
+          <ul className="grid gap-2 sm:grid-cols-2">
+            {waiting.map((queue) => (
+              <li key={queue.key}>
+                <Link
+                  href={queue.href}
+                  className="flex items-center justify-between gap-3 rounded-xl border border-[#2A2A2A] px-4 py-3 text-sm text-white hover:border-[#444] transition-colors"
+                >
+                  <span>
+                    <span className="font-semibold text-[#FF8C2A]">{queue.count}</span> {queue.label}
+                  </span>
+                  {queue.oldest && (
+                    <span className="shrink-0 text-xs text-[#A0A0A0]">oldest waiting {waitedFor(queue.oldest)}</span>
+                  )}
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-4">
         {statCards.map((card) => {
           const Icon = card.icon

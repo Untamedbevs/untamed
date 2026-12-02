@@ -2,51 +2,27 @@ import { NextRequest, NextResponse } from 'next/server'
 import { randomUUID } from 'crypto'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { sendMetaCapiEvent } from '@/lib/tracking/meta-capi'
+import { RATE_LIMITS, clientIp, takeRateLimits } from '@/lib/security/rate-limit'
+import { notifyStaffOfContactMessage } from '@/lib/notifications/contact'
+import { raiseOpsAlert, reportError } from '@/lib/ops/alerts'
 import { z } from 'zod'
 
 const SUBJECTS = ['general', 'partnership', 'media', 'distribution', 'support', 'feedback'] as const
 
 const contactSchema = z.object({
   name: z.string().min(1, 'Name is required').max(200),
-  email: z.string().email('Valid email is required'),
+  email: z.string().max(254, 'Email is too long').email('Valid email is required'),
   subject: z.enum(SUBJECTS),
   message: z.string().min(10, 'Message must be at least 10 characters').max(5000),
-  // Honeypot — bots fill this, humans don't see it
-  website: z.string().max(0, 'Invalid submission').optional(),
+  // Honeypot — bots fill this, humans don't see it. Any value is accepted
+  // here so the handler can answer "success" without storing it; rejecting it
+  // in the schema told bots exactly which field gave them away.
+  website: z.string().max(2000).optional(),
 })
-
-// Simple in-memory rate limit: max 3 submissions per IP per 10 minutes
-const rateLimitMap = new Map<string, { count: number; resetAt: number }>()
-const RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000
-const RATE_LIMIT_MAX = 3
-
-function isRateLimited(ip: string): boolean {
-  const now = Date.now()
-  const entry = rateLimitMap.get(ip)
-
-  if (!entry || now > entry.resetAt) {
-    rateLimitMap.set(ip, { count: 1, resetAt: now + RATE_LIMIT_WINDOW_MS })
-    return false
-  }
-
-  if (entry.count >= RATE_LIMIT_MAX) return true
-
-  entry.count++
-  return false
-}
 
 export async function POST(request: NextRequest) {
   try {
-    const ip = request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || 'unknown'
-
-    if (isRateLimited(ip)) {
-      return NextResponse.json(
-        { error: 'Too many submissions. Please try again later.' },
-        { status: 429 }
-      )
-    }
-
-    const body = await request.json()
+    const body = await request.json().catch(() => null)
     const parsed = contactSchema.safeParse(body)
 
     if (!parsed.success) {
@@ -63,20 +39,59 @@ export async function POST(request: NextRequest) {
     }
 
     const data = parsed.data
+    const ip = clientIp(request.headers)
+    const email = data.email.toLowerCase().trim()
+
+    // Every accepted message emails staff, so the limit has to hold across
+    // server instances (it used to be a Map in one instance's memory).
+    const allowed = await takeRateLimits([
+      [RATE_LIMITS.contactPerIp, ip],
+      [RATE_LIMITS.contactPerEmail, email],
+    ])
+    if (!allowed) {
+      return NextResponse.json(
+        { error: 'Too many submissions. Please try again later.' },
+        { status: 429 }
+      )
+    }
+
     const supabase = createAdminClient()
 
-    const { error: insertError } = await supabase
+    const { data: saved, error: insertError } = await supabase
       .from('contact_submissions')
       .insert({
         name: data.name.trim(),
-        email: data.email.toLowerCase().trim(),
+        email,
         subject: data.subject,
         message: data.message.trim(),
-        ip_address: ip !== 'unknown' ? ip : null,
-        user_agent: request.headers.get('user-agent') || null,
+        ip_address: ip,
+        user_agent: request.headers.get('user-agent')?.slice(0, 1000) || null,
       })
+      .select('id')
+      .single()
 
-    if (insertError) throw insertError
+    if (insertError || !saved) throw insertError || new Error('contact submission was not saved')
+
+    // Tell staff. The message is saved and listed in Admin -> Contact whatever
+    // happens here; if the email can't be sent, raise an alert so it is not
+    // left sitting unseen (31 messages once did, for five months).
+    const notified = await notifyStaffOfContactMessage({
+      id: saved.id as string,
+      name: data.name.trim(),
+      email,
+      subject: data.subject,
+      message: data.message.trim(),
+    })
+    if (!notified) {
+      await raiseOpsAlert({
+        kind: 'other',
+        severity: 'warning',
+        scope: 'api/contact',
+        message: 'A contact-form message was saved but the notification email failed. It is waiting in Admin > Contact.',
+        details: { submissionId: saved.id },
+        dedupeKey: `contact-notice:${saved.id}`,
+      })
+    }
 
     // Meta CAPI Contact — server-only (no matching browser event), so no
     // dedup pair needed. Never blocks the submission.
@@ -90,7 +105,7 @@ export async function POST(request: NextRequest) {
           email: data.email,
           firstName: firstName || null,
           lastName: rest.join(' ') || null,
-          clientIpAddress: ip !== 'unknown' ? ip : null,
+          clientIpAddress: ip,
           clientUserAgent: request.headers.get('user-agent'),
         },
         customData: { content_category: data.subject },
@@ -101,7 +116,7 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({ success: true })
   } catch (err) {
-    console.error('[contact] Failed:', err)
+    await reportError('api/contact', err)
     return NextResponse.json({ error: 'Failed to submit message' }, { status: 500 })
   }
 }

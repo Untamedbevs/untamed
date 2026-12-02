@@ -8,8 +8,10 @@ import { createAdminClient } from '@/lib/supabase/admin'
  * Keys are hashed (keyed with IP_HASH_SECRET or CRON_SECRET when set) so the table never
  * holds a raw IP address or email.
  *
- * Fails open: if the database call errors, the request is allowed and the error logged,
- * so a database hiccup never blocks a real customer.
+ * If the database call errors, the limit is not switched off: each server instance keeps
+ * its own count for the same rule until the database answers again (weaker, because
+ * instances don't share it, but never unlimited), and staff are alerted once a day. A
+ * database hiccup therefore neither blocks real customers nor opens the forms to abuse.
  */
 
 export interface RateLimit {
@@ -42,22 +44,57 @@ export function clientIp(headers: Headers): string | null {
  */
 export async function takeRateLimit(rule: RateLimit, value: string | null | undefined): Promise<boolean> {
   if (!value) return true
+  const key = hashKey(value)
   try {
     const { data, error } = await createAdminClient().rpc('rate_limit_take', {
       p_bucket: rule.bucket,
-      p_key: hashKey(value),
+      p_key: key,
       p_limit: rule.limit,
       p_window_seconds: rule.windowSeconds,
     })
-    if (error) {
-      console.error(`[rate-limit] ${rule.bucket} check failed; allowing:`, error.message)
-      return true
-    }
+    if (error) return takeLocally(rule, key, error.message)
     return data !== false
   } catch (err) {
-    console.error(`[rate-limit] ${rule.bucket} check failed; allowing:`, err)
-    return true
+    return takeLocally(rule, key, err instanceof Error ? err.message : String(err))
   }
+}
+
+/** This instance's own counts, used only while the database limiter is failing. */
+const localHits = new Map<string, number[]>()
+const LOCAL_KEYS_MAX = 5000
+
+/** Clears the in-memory fallback counts (tests). */
+export function resetLocalRateLimits(): void {
+  localHits.clear()
+}
+
+function takeLocally(rule: RateLimit, key: string, reason: string): boolean {
+  console.error(`[rate-limit] ${rule.bucket} database check failed; counting on this instance instead:`, reason)
+  // Lazy import: alerts send email, and this module is imported by the email path.
+  void import('@/lib/ops/alerts')
+    .then(({ raiseOpsAlert, dayKey }) =>
+      raiseOpsAlert({
+        kind: 'config',
+        severity: 'critical',
+        scope: 'rate-limit',
+        message: `The shared rate limiter is failing (${reason.slice(0, 160)}). Limits are being counted per server instance, which is weaker. Check that migration 00042 is applied and the database is healthy.`,
+        dedupeKey: dayKey('rate-limit-degraded'),
+      })
+    )
+    .catch(() => {})
+
+  const now = Date.now()
+  const windowStart = now - rule.windowSeconds * 1000
+  const id = `${rule.bucket}:${key}`
+  const hits = (localHits.get(id) || []).filter((at) => at > windowStart)
+  if (hits.length >= rule.limit) {
+    localHits.set(id, hits)
+    return false
+  }
+  hits.push(now)
+  if (localHits.size >= LOCAL_KEYS_MAX && !localHits.has(id)) localHits.clear()
+  localHits.set(id, hits)
+  return true
 }
 
 /** Takes every rule in order and stops at the first one that is used up. */
@@ -87,4 +124,22 @@ export const RATE_LIMITS = {
   signInPerIp: { bucket: 'signin:ip', limit: 20, windowSeconds: HOUR },
   /** Large (multipart) uploads started by one member. */
   largeUploadPerMember: { bucket: 'upload:multipart', limit: 30, windowSeconds: HOUR },
+  /** Upload slots (presigned URLs) handed to one member: receipts, UGC, hunt proof. */
+  uploadSlotsPerMember: { bucket: 'upload:presigned', limit: 120, windowSeconds: HOUR },
+  /** Contact form: per visitor IP (the old in-memory limit), and per submitted email. */
+  contactPerIp: { bucket: 'contact:ip', limit: 3, windowSeconds: 10 * 60 },
+  contactPerEmail: { bucket: 'contact:email', limit: 5, windowSeconds: DAY },
+  /**
+   * Order attribution posts. A buyer's browser posts once per order, so this
+   * only stops someone posting sale ids in bulk to block real buyers' posts.
+   */
+  orderAttributionPerIp: { bucket: 'attribution:ip', limit: 10, windowSeconds: HOUR },
+  /** Referral link clicks recorded from one visitor IP. */
+  referralClickPerIp: { bucket: 'referral-click:ip', limit: 60, windowSeconds: HOUR },
+  /**
+   * Analytics beacons (sessions, page views, events) from one visitor IP. Far
+   * above what a household or an office browses in an hour; it only stops a
+   * script from filling the analytics tables.
+   */
+  trackingPerIp: { bucket: 'tracking:ip', limit: 1200, windowSeconds: HOUR },
 } satisfies Record<string, RateLimit>

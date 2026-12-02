@@ -1,3 +1,4 @@
+import { RATE_LIMITS, clientIp, takeRateLimit } from '@/lib/security/rate-limit'
 import { NextRequest, NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { readBeaconJson, cleanId, clip, hashIp, LIMITS } from '@/lib/tracking/beacon-limits'
@@ -7,6 +8,9 @@ export async function POST(request: NextRequest) {
     const read = await readBeaconJson(request)
     if (read.tooLarge) {
       return NextResponse.json({ error: 'Payload too large' }, { status: 413 })
+    }
+    if (!(await takeRateLimit(RATE_LIMITS.trackingPerIp, clientIp(request.headers)))) {
+      return NextResponse.json({ error: 'Too many requests' }, { status: 429 })
     }
     const body = (read.body ?? {}) as Record<string, unknown>
     const { isNewVisitor, isNewSession } = body ?? {}
@@ -66,10 +70,12 @@ export async function POST(request: NextRequest) {
       if (utm.campaign) updatePayload.last_utm_campaign = utm.campaign
 
       if (isNewSession) {
-        try {
-          await supabase.rpc('increment_visitor_sessions', { visitor_fingerprint: visitorId })
-        } catch {
-          // RPC may not exist yet; session_count updated via direct update below
+        // increment_visitor_sessions is created by migration 00045. Until it is
+        // applied the count simply isn't bumped (as it never was); the visit
+        // itself is still recorded below.
+        const { error: countError } = await supabase.rpc('increment_visitor_sessions', { visitor_fingerprint: visitorId })
+        if (countError && countError.code !== 'PGRST202' && countError.code !== '42883') {
+          console.error('[tracking/session] session count not updated:', countError.message)
         }
       }
 

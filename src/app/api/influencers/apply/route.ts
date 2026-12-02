@@ -1,3 +1,5 @@
+import { raiseOpsAlert } from '@/lib/ops/alerts'
+import { settings } from '@/lib/settings'
 import { NextRequest, NextResponse } from 'next/server'
 import { RATE_LIMITS, clientIp, takeRateLimits } from '@/lib/security/rate-limit'
 import { randomUUID } from 'crypto'
@@ -19,7 +21,6 @@ import {
   withHttps,
 } from '@/lib/influencers/constants'
 
-const LEAD_NOTIFY_EMAIL = 'joe.colella@untamedbeverages.com'
 const SITE = process.env.NEXT_PUBLIC_SITE_URL || 'https://untamedbeverages.com'
 
 const applySchema = z.object({
@@ -195,7 +196,8 @@ export async function POST(request: NextRequest) {
 
     try {
       await sendAndLogEmail({
-        to: LEAD_NOTIFY_EMAIL,
+        // NOTIFY_CREATOR_RECIPIENTS, falling back to the lead recipients.
+        to: settings.notify.creators(),
         replyTo: data.email,
         subject: `New Creator Application: ${data.name} (@${cleanHandle(data.handle)})`,
         html: renderNotificationHtml(data, profileUrl),
@@ -203,7 +205,16 @@ export async function POST(request: NextRequest) {
         templateSlug: 'influencer-lead-notification',
       })
     } catch (emailErr) {
-      console.error('[influencers/apply] Notification email failed:', emailErr)
+      // The application is saved and listed in Admin -> Creators; make sure
+      // someone learns the email never arrived.
+      await raiseOpsAlert({
+        kind: 'other',
+        severity: 'warning',
+        scope: 'api/influencers/apply',
+        message: 'A creator application was saved but the notification email failed. It is waiting in Admin > Creators.',
+        details: { leadId: lead.id, error: emailErr instanceof Error ? emailErr.message : String(emailErr) },
+        dedupeKey: `creator-notice:${lead.id}`,
+      })
     }
 
     return NextResponse.json({ success: true, leadId: lead.id, eventId })
