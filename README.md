@@ -99,8 +99,25 @@ external webhook/cron configuration. The local checkout does not require Vercel 
 - Meta ads still needs `META_AD_ACCOUNT_ID`; organic publishing needs its Page/Instagram
   values. AccelPay reconciliation/webhooks need its API token and webhook secret.
 - `npm run lint` currently exits into Next's configuration prompt: the upstream repository
-  has no ESLint configuration.
+  has no ESLint configuration. (Since fixed: `eslint.config.mjs`; see Checks below.)
 - Actual sign-in/email delivery, paid generation, upload/transcode execution, and deployment
   environment settings remain outside the completed read-only checks.
 
 See [the verification report](docs/local-setup-verification.md) for exact checks and limits.
+
+## Checks
+
+Run all four before committing; the `fix/production-readiness` branch passes each.
+
+```sh
+npx tsc --noEmit     # typecheck
+npm run lint         # ESLint (eslint.config.mjs)
+npm test             # unit and route tests, the order-points replay, and the migrations in PGlite
+npx next build       # production build
+```
+
+`npm test` never reads `.env.local` and never reaches a real service: Supabase,
+email, Meta, S3 and SNS are replaced by in-memory fakes (`tests/register.mjs`).
+
+Operations (deploy order, migration history, open mode, human actions):
+[docs/operations.md](docs/operations.md). Settings: [docs/settings.md](docs/settings.md).

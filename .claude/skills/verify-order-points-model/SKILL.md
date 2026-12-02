@@ -31,7 +31,19 @@ description: Recheck the TLA+ model of Untamed's points balance while an online 
 
 Not modeled, but moved to the same locked functions in `00032` and checked by `migration.test.mjs`: `claimPendingOrdersForMember` (`loyalty_claim_pending_orders`), `grantSignupBonusIfMissing` (`loyalty_grant_signup_bonus`), referral credits in `src/lib/referral/helpers.ts` (`applyPoints`), admin redemption cancel (`loyalty_cancel_redemption`; fulfill is conditional on `pending`), receipt review (`loyalty_review_receipt`) and UGC approval (`loyalty_review_ugc`, with a version check on `points_awarded`).
 
-Still outside: new members created with `points_balance` already set to the signup bonus (`ensureMemberForAuthUser`, `src/app/api/tracking/identify/route.ts`, `src/app/api/distributor/lead/route.ts`) write the balance and the ledger row separately, and the admin adjust route (`src/app/api/admin/loyalty/members/[id]/adjust/route.ts`) uses a guarded write like the old redemption.
+Still outside: new members created with `points_balance` already set to the signup bonus (`ensureMemberForAuthUser`, `src/app/api/tracking/identify/route.ts`) write the balance and the ledger row separately.
+
+Added on `fix/production-readiness` (December 2026), not in the TLA+ model and not re-checked with TLC (no `statechart`/TLC tool was available), but covered by the order-points replay (`docs/statecharts/replay/order-points`, which gained stand-ins for the new functions) and by PGlite tests of the real SQL:
+
+| Change | Code | Tests |
+|---|---|---|
+| Points held for an ineligible order, released by staff | `loyalty_award_order` / `loyalty_credit_online_order` return `held`; `loyalty_release_order_hold` (00043) | `supabase/tests/orders-00043.test.mjs`, replay tests |
+| Points taken back for a cancelled or refunded order | `loyalty_reverse_order` (00043), never below zero, once | same |
+| Staff point adjustments | now `loyalty_apply_points` (was a guarded write) | `tests/staff-permissions.test.mjs` |
+| Referral credits | `referral_settle_signup` / `referral_settle_conversion` (00051): claim, event, counter and points in one transaction | `supabase/tests/referral-settle-00051.test.mjs` |
+| Unauthenticated order deliveries | credited only from AccelPay's own record (`src/lib/shop/verify-sale.ts`) | `tests/webhook-unverified.test.mjs` |
+
+A change to any of these should still be checked against the model's invariants (balance equals history, credited at most once, never negative).
 
 ## Check a change
 
