@@ -14,7 +14,7 @@ export const dynamic = 'force-dynamic'
 export const maxDuration = 60
 
 import { NextRequest, NextResponse } from 'next/server'
-import { isCronAuthorized } from '@/lib/auth/cron-auth'
+import { runCron } from '@/lib/ops/cron'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { getEmailSettings, setMarketingPaused } from '@/lib/email/settings'
 import { dayKey, raiseAlert } from '@/lib/email/alerts'
@@ -23,9 +23,11 @@ import { dayKey, raiseAlert } from '@/lib/email/alerts'
 const HEALTH_MIN_SENT = 500
 
 export async function GET(request: NextRequest) {
-  if (!isCronAuthorized(request, 'cron/email-daily')) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  }
+  return runCron('cron/email-daily', request, () => run())
+}
+
+/** The job itself. runCron has already checked the cron secret, and records and alerts on the outcome. */
+async function run(): Promise<NextResponse> {
 
   const admin = createAdminClient()
   const settings = await getEmailSettings()

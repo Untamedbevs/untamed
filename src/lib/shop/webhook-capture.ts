@@ -1,10 +1,13 @@
 /**
- * Best-effort raw capture of incoming AccelPay webhook payloads.
+ * Raw capture of incoming AccelPay webhook payloads.
  *
- * Logs the full body (visible in Vercel logs) and stores it in `webhook_events`
- * so we can inspect exactly what AccelPay sends per event type. Never throws --
- * capture must not break order processing -- and silently no-ops if the table
- * hasn't been applied yet.
+ * Stores the full body in `webhook_events` so we can inspect exactly what
+ * AccelPay sends per event type, and replay it if processing had a bug. Never
+ * throws (capture must not break order processing); returns whether the
+ * payload was stored, so a caller that depends on the stored copy can tell.
+ *
+ * Only a one-line summary goes to the logs: payloads carry buyers' names,
+ * emails and addresses, which don't belong in log storage.
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js'
@@ -40,20 +43,23 @@ export async function captureWebhookEvent(
   admin: SupabaseClient,
   source: string,
   body: unknown
-): Promise<void> {
+): Promise<boolean> {
   try {
-    console.log(
-      `[webhooks/${source}] payload:`,
-      JSON.stringify(body)?.slice(0, 4000)
-    )
     const { eventType, saleId } = extract(body)
-    await admin.from('webhook_events').insert({
+    console.log(`[webhooks/${source}] received event=${eventType ?? 'unknown'} sale=${saleId ?? 'unknown'}`)
+    const { error } = await admin.from('webhook_events').insert({
       source,
       event_type: eventType,
       accelpay_sale_id: saleId,
       payload: body ?? null,
     })
-  } catch {
-    // Capture is best-effort; never throw to the caller.
+    if (error) {
+      console.error(`[webhooks/${source}] payload not stored:`, error.message)
+      return false
+    }
+    return true
+  } catch (err) {
+    console.error(`[webhooks/${source}] payload not stored:`, err instanceof Error ? err.message : err)
+    return false
   }
 }

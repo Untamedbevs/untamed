@@ -128,3 +128,186 @@ test("or by the member's next sign-in, once the reconcile window has passed", as
   assert.equal(history(db), 4000)
   assert.equal(balance(db), 4000)
 })
+
+// ---------------------------------------------------------------------------
+// Held points and reversals (migration 00043). Not in the TLA+ model: these replays and
+// supabase/tests/orders-00043.test.mjs (the real SQL) are what check them.
+// ---------------------------------------------------------------------------
+const { handleOrderCancelled } = await import('@/lib/loyalty/order-status')
+const { alerts } = await import('./fakes.mjs')
+
+async function withSettings(vars, fn) {
+  const before = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]))
+  Object.assign(process.env, vars)
+  try { return await fn() } finally {
+    for (const [k, v] of Object.entries(before)) { if (v === undefined) delete process.env[k]; else process.env[k] = v }
+  }
+}
+const ENFORCED = { REWARDS_ELIGIBILITY_ENFORCED: 'true' }
+// Texas is not a purchase-points state (and not a ship-to state); Florida is.
+const saleTo = (shipState, saleId = 2001) => ({ ...sale, saleId, shipState, retailerSaleIds: [saleId + 5000] })
+const releaseHold = async (db, orderId) => db.rpc('loyalty_release_order_hold', { p_order_id: orderId, p_staff_id: 'staff-1' })
+// async, so a stop inside the call surfaces as a rejected promise
+const reverse = async (db, orderId) => db.rpc('loyalty_reverse_order', { p_order_id: orderId, p_reason: 'refund', p_staff_id: null })
+
+test('with the eligibility switch off (the default), an order to any state is credited as before', async () => {
+  delete process.env.REWARDS_ELIGIBILITY_ENFORCED
+  const db = setup(0)
+  const result = await creditOnlineOrder(db, saleTo('TX'))
+  assert.equal(result.status, 'credited')
+  assert.equal(balance(db), 4000)
+  assert.equal(db.tables.loyalty_orders[0].points_hold_reason, null)
+  assert.equal(db.tables.loyalty_orders[0].ship_state, 'TX', 'the ship-to state is recorded either way')
+})
+
+test('with the switch on, an eligible state is credited and an ineligible or unknown one is held', async () => {
+  await withSettings(ENFORCED, async () => {
+    const fl = setup(0)
+    assert.equal((await creditOnlineOrder(fl, saleTo('FL'))).status, 'credited')
+    assert.equal(balance(fl), 4000)
+
+    for (const [state, reason] of [['TX', 'state_not_eligible'], ['CA', 'state_not_eligible'], [null, 'state_unknown']]) {
+      const db = setup(0)
+      const result = await creditOnlineOrder(db, saleTo(state))
+      assert.deepEqual([result.status, result.reason], ['held', reason], String(state))
+      assert.equal(balance(db), 0, String(state))
+      assert.equal(history(db), 0, String(state))
+      const order = db.tables.loyalty_orders[0]
+      assert.equal(order.points_awarded, 4000, 'the amount is kept on the order')
+      assert.equal(order.points_claimed, false)
+      assert.equal(order.points_hold_reason, reason)
+    }
+  })
+})
+
+test('a trade account never earns while the switch is on', async () => {
+  await withSettings(ENFORCED, async () => {
+    const db = setup(0)
+    db.tables.loyalty_members[0].is_trade_account = true
+    const result = await creditOnlineOrder(db, saleTo('FL'))
+    assert.deepEqual([result.status, result.reason], ['held', 'trade_account'])
+    assert.equal(balance(db), 0)
+  })
+})
+
+test('a held delivery that stops anywhere is still held after the retry, and never credited by sign-in', async () => {
+  await withSettings(ENFORCED, async () => {
+    const steps = await (async () => { const db = setup(0); await creditOnlineOrder(db, saleTo('TX')); return db.log.length })()
+    const heldStops = [
+      ...Array.from({ length: steps }, (_, i) => ({ label: `before call ${i + 1}`, before: i })),
+      ...Array.from({ length: steps }, (_, i) => ({ label: `after call ${i + 1}`, after: i })),
+      { label: 'inside the call, order saved', inside: 'order saved' },
+    ]
+    for (const stop of heldStops) {
+      const db = setup(0)
+      let before = 0, after = 0, stopped = false
+      const halt = () => { stopped = true; throw new Error('server stopped (function timeout)') }
+      db.hooks.before.push(() => { if (!stopped && before++ === stop.before) halt() })
+      db.hooks.after.push(() => { if (!stopped && after++ === stop.after) halt() })
+      db.hooks.inside.push((name) => { if (!stopped && name === stop.inside) halt() })
+
+      await assert.rejects(creditOnlineOrder(db, saleTo('TX')), /server stopped/, stop.label)
+      await creditOnlineOrder(db, saleTo('TX'))
+      assert.deepEqual(await creditOnlineOrder(db, saleTo('TX')), { status: 'duplicate' }, stop.label)
+      assert.equal(await claimPendingOrdersForMember(db, MEMBER, EMAIL), 0, stop.label)
+
+      assert.equal(db.tables.loyalty_orders.length, 1, stop.label)
+      assert.equal(db.tables.loyalty_orders[0].points_hold_reason, 'state_not_eligible', stop.label)
+      assert.equal(orderCredits(db), 0, stop.label)
+      assert.equal(balance(db), 0, stop.label)
+    }
+  })
+})
+
+test('releasing a hold credits the order exactly once, whatever else lands at the same time', async () => {
+  await withSettings(ENFORCED, async () => {
+    const db = setup(10000)
+    const held = await creditOnlineOrder(db, saleTo('TX'))
+    // A redelivery, a sign-in claim and a redemption all land around the release.
+    const [released] = await Promise.all([
+      releaseHold(db, held.orderId),
+      creditOnlineOrder(db, saleTo('TX')),
+      claimPendingOrdersForMember(db, MEMBER, EMAIL),
+      redeemTee(db),
+    ])
+    assert.equal(released.data[0].result, 'credited')
+    assert.equal((await releaseHold(db, held.orderId)).data[0].result, 'already_credited')
+    assert.equal(orderCredits(db), 1)
+    assert.equal(history(db), 10000 + 4000 - 10000)
+    assert.equal(balance(db), history(db))
+  })
+})
+
+test('a reversal is all or nothing, runs once, and a redelivery never credits the order again', async () => {
+  for (const inside of [null, 'ledger written', 'order reversed']) {
+    const db = setup(0)
+    const credited = await creditOnlineOrder(db, saleTo('FL'))
+    let stopped = false
+    db.hooks.inside.push((name) => { if (!stopped && name === inside) { stopped = true; throw new Error('server stopped (function timeout)') } })
+    if (inside) {
+      await assert.rejects(reverse(db, credited.orderId), /server stopped/, inside)
+      assert.equal(balance(db), 4000, `${inside}: a stop inside the reversal leaves no trace`)
+      assert.equal(history(db), 4000, inside)
+    }
+    assert.equal((await reverse(db, credited.orderId)).data[0].result, 'reversed', String(inside))
+    assert.equal((await reverse(db, credited.orderId)).data[0].result, 'already_reversed', String(inside))
+    assert.deepEqual(await creditOnlineOrder(db, saleTo('FL')), { status: 'duplicate' }, String(inside))
+    assert.equal(await claimPendingOrdersForMember(db, MEMBER, EMAIL), 0, String(inside))
+    assert.equal(balance(db), 0, String(inside))
+    assert.equal(history(db), 0, String(inside))
+  }
+})
+
+test('a redemption landing at any step of a reversal is kept, and the balance never goes negative', async () => {
+  // 10,000 from an earlier order, plus this 4,000 order; the member redeems a 10,000-point tee.
+  await withSettings({ ORDERS_REVERSE_POINTS_ON_REFUND: 'true' }, async () => {
+    // How many database calls one cancellation makes (look up, mark cancelled, reverse).
+    const steps = await (async () => {
+      const db = setup(10000)
+      const credited = await creditOnlineOrder(db, saleTo('FL'))
+      const start = db.log.length
+      await handleOrderCancelled(db, credited.orderId, 'test')
+      return db.log.length - start
+    })()
+    for (let at = 0; at <= steps; at++) {
+      const db = setup(10000)
+      const credited = await creditOnlineOrder(db, saleTo('FL'))
+      let calls = 0
+      let redeemed = null
+      const redeemHere = async () => {
+        if (redeemed === null && calls++ === at) { redeemed = 'running'; redeemed = await redeemTee(db) }
+      }
+      db.hooks.before.push(redeemHere)
+      await handleOrderCancelled(db, credited.orderId, 'AccelPay status "refunded"')
+      await redeemHere()
+      const order = db.tables.loyalty_orders[0]
+      assert.ok(order.cancelled_at, `step ${at}`)
+      assert.ok(order.points_reversed_at, `step ${at}`)
+      assert.ok(balance(db) >= 0, `step ${at}: never negative`)
+      assert.equal(balance(db), history(db), `step ${at}: the balance matches the history`)
+      // Either the tee was redeemed first (the reversal then took what was left) or the reversal ran
+      // first (and the tee, at 10,000 points, was still affordable). Both keep the redemption.
+      assert.notEqual(redeemed, 'insufficient', `step ${at}`)
+      assert.equal(db.tables.loyalty_redemptions.length, 1, `step ${at}`)
+      // The reversal takes the full 4,000 either way: the balance was at least 4,000 when it ran.
+      assert.equal(order.points_reversed, 4000, `step ${at}`)
+      assert.equal(history(db), 10000 + 4000 - 10000 - 4000, `step ${at}`)
+    }
+    assert.ok(steps >= 3, 'the cancellation makes several database calls for a redemption to land between')
+  })
+})
+
+test('with automatic reversal off (the default), a cancelled order keeps its points and staff are told once', async () => {
+  delete process.env.ORDERS_REVERSE_POINTS_ON_REFUND
+  alerts.length = 0
+  const db = setup(0)
+  const credited = await creditOnlineOrder(db, saleTo('FL'))
+  await handleOrderCancelled(db, credited.orderId, 'AccelPay status "cancelled"')
+  await handleOrderCancelled(db, credited.orderId, 'AccelPay status "cancelled"')
+  assert.equal(balance(db), 4000)
+  assert.ok(db.tables.loyalty_orders[0].cancelled_at)
+  assert.equal(db.tables.loyalty_orders[0].points_reversed_at, null)
+  assert.equal(alerts.length, 2, 'raised each time; the dedupe key makes it one alert')
+  assert.equal(new Set(alerts.map((a) => a.dedupeKey)).size, 1)
+  assert.match(alerts[0].message, /not reversed/)
+})

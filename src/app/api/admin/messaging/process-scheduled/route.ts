@@ -22,7 +22,7 @@ export const dynamic = 'force-dynamic'
 export const maxDuration = 60
 
 import { NextRequest, NextResponse } from 'next/server'
-import { isCronAuthorized } from '@/lib/auth/cron-auth'
+import { runCron } from '@/lib/ops/cron'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { sendAndLogEmail } from '@/lib/messaging/email-log'
 import { getSenderById, DEFAULT_CRM_SENDER } from '@/lib/crm/senders'
@@ -79,9 +79,11 @@ interface CampaignInfo {
 }
 
 export async function GET(request: NextRequest) {
-  if (!isCronAuthorized(request, 'messaging/process-scheduled')) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  }
+  return runCron('messaging/process-scheduled', request, () => run())
+}
+
+/** The job itself. runCron has already checked the cron secret, and records and alerts on the outcome. */
+async function run(): Promise<NextResponse> {
 
   // CAN-SPAM: no postal address, no marketing. Rows stay pending until it's set.
   const postalAddress = getPostalAddress()

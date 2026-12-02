@@ -64,3 +64,48 @@ export async function fetchRecentSales(opts: {
   if (Array.isArray(data?.results)) return data.results
   return []
 }
+
+/** The most sales one request returns. */
+export const SALES_PAGE_LIMIT = 150
+/** The smallest window worth splitting further (seconds). */
+const MIN_WINDOW_SECONDS = 60
+const MAX_SPLIT_DEPTH = 14
+
+export interface SalesWindow {
+  sales: AccelPayJson[]
+  /** True when some one-minute window still returned a full page, so sales may be missing. */
+  truncated: boolean
+  requests: number
+}
+
+/**
+ * Every sale in a time window, however many there are. AccelPay returns at
+ * most SALES_PAGE_LIMIT per request and its paging is not documented, so a
+ * window that comes back full is split in half and each half fetched again,
+ * until every piece fits. `fetchPage` is replaceable for tests.
+ */
+export async function fetchSalesInWindow(
+  opts: { startTime: number; endTime: number; saleStatus?: string },
+  fetchPage: typeof fetchRecentSales = fetchRecentSales
+): Promise<SalesWindow> {
+  const seen = new Map<string, AccelPayJson>()
+  let truncated = false
+  let requests = 0
+
+  async function visit(startTime: number, endTime: number, depth: number): Promise<void> {
+    requests++
+    const page = await fetchPage({ startTime, endTime, saleStatus: opts.saleStatus, limit: SALES_PAGE_LIMIT })
+    const full = page.length >= SALES_PAGE_LIMIT
+    if (!full || endTime - startTime <= MIN_WINDOW_SECONDS || depth >= MAX_SPLIT_DEPTH) {
+      if (full) truncated = true
+      for (const sale of page) seen.set(String(sale?.id ?? JSON.stringify(sale)), sale)
+      return
+    }
+    const middle = Math.floor((startTime + endTime) / 2)
+    await visit(startTime, middle, depth + 1)
+    await visit(middle + 1, endTime, depth + 1)
+  }
+
+  await visit(opts.startTime, opts.endTime, 0)
+  return { sales: [...seen.values()], truncated, requests }
+}

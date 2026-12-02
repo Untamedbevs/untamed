@@ -1,3 +1,5 @@
+import { holdReasonLabel, purchaseHoldReason } from '@/lib/loyalty/purchase-eligibility'
+import { reportError } from '@/lib/ops/alerts'
 import { NextRequest, NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { POINTS } from '@/lib/loyalty/constants'
@@ -93,6 +95,32 @@ export async function PUT(request: NextRequest) {
           : defaultPoints
         : 0
 
+    // Purchase points by state (off unless REWARDS_ELIGIBILITY_ENFORCED is on):
+    // an in-store receipt earns only where the member's state allows purchase
+    // points, and never for a trade account. The receipt is left pending, so
+    // staff can reject it with a note or approve it once the member qualifies.
+    if (action === 'approve' && pointsToAward > 0) {
+      const { data: member, error: memberError } = await supabase
+        .from('loyalty_members')
+        .select('residence_state, is_trade_account')
+        .eq('id', receipt.member_id)
+        .maybeSingle()
+      if (memberError) throw memberError
+      const hold = purchaseHoldReason({
+        purchaseState: member?.residence_state as string | null | undefined,
+        isTradeAccount: member?.is_trade_account as boolean | null | undefined,
+      })
+      if (hold) {
+        return NextResponse.json(
+          {
+            error: 'NOT_ELIGIBLE',
+            message: `This receipt can't earn points: ${holdReasonLabel(hold).replace('ship-to state', "the member's state")}. Reject it with a note, or leave it pending.`,
+          },
+          { status: 409 }
+        )
+      }
+    }
+
     // One locked call: only a pending receipt changes, and the status and the
     // points are written together, so two reviewers can't both credit it.
     const { data, error } = await supabase.rpc('loyalty_review_receipt', {
@@ -114,7 +142,8 @@ export async function PUT(request: NextRequest) {
     }
 
     return NextResponse.json({ ok: true, pointsAwarded: pointsToAward })
-  } catch {
+  } catch (err) {
+    await reportError('api/admin/loyalty/receipts', err)
     return NextResponse.json({ error: 'Review failed' }, { status: 500 })
   }
 }

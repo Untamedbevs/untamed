@@ -1,14 +1,71 @@
 import { createAdminClient } from '@/lib/supabase/admin'
 import { publishToFacebook, publishToInstagram, type PublishResult } from '@/lib/social/meta-publish'
 import { NextRequest, NextResponse } from 'next/server'
-import { isCronAuthorized } from '@/lib/auth/cron-auth'
+import { runCron } from '@/lib/ops/cron'
+import { raiseOpsAlert } from '@/lib/ops/alerts'
+
+export const dynamic = 'force-dynamic'
+export const runtime = 'nodejs'
+export const maxDuration = 60
+
+/**
+ * A post left in 'publishing' this long was claimed by a run that died before
+ * it could record a result (the same threshold the manual publish route uses).
+ */
+const STUCK_PUBLISHING_MS = 60 * 60 * 1000
+/** Stop claiming new posts after this long, so the run ends inside maxDuration. */
+const TIME_BUDGET_MS = 40_000
+
+/**
+ * Posts left in 'publishing' by a run that died. Nobody can tell whether the
+ * post reached Meta before the run stopped, so it is not posted again: it is
+ * marked failed with a note, staff are alerted, and they can check the page
+ * and publish it by hand.
+ */
+async function releaseStuckPosts(supabase: ReturnType<typeof createAdminClient>): Promise<number> {
+  const cutoff = new Date(Date.now() - STUCK_PUBLISHING_MS).toISOString()
+  const { data: released, error } = await supabase
+    .from('scheduled_posts')
+    .update({
+      status: 'failed',
+      publish_result: [
+        {
+          platform: 'all',
+          success: false,
+          error: 'The publishing run stopped before it finished. Check the page to see whether this posted before publishing it again.',
+        },
+      ],
+      updated_at: new Date().toISOString(),
+    })
+    .eq('status', 'publishing')
+    .lt('updated_at', cutoff)
+    .select('id')
+  if (error) {
+    console.error('[cron/publish-scheduled] Failed to release stuck posts:', error.message)
+    return 0
+  }
+  const count = released?.length ?? 0
+  if (count > 0) {
+    await raiseOpsAlert({
+      kind: 'queue_stuck',
+      severity: 'warning',
+      scope: 'cron/publish-scheduled',
+      message: `${count} scheduled post${count === 1 ? ' was' : 's were'} stuck mid-publish and marked failed. Check the page before publishing again.`,
+      details: { postIds: (released || []).map((row) => row.id) },
+      dedupeKey: `publish-stuck:${new Date().toISOString().slice(0, 10)}`,
+    })
+  }
+  return count
+}
 
 export async function GET(request: NextRequest) {
-  if (!isCronAuthorized(request, 'cron/publish-scheduled')) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  }
+  return runCron('cron/publish-scheduled', request, () => publishDuePosts())
+}
 
+async function publishDuePosts(): Promise<NextResponse> {
+  const startedAt = Date.now()
   const supabase = createAdminClient()
+  const releasedStuck = await releaseStuckPosts(supabase)
 
   const { data: duePosts, error } = await supabase
     .from('scheduled_posts')
@@ -23,12 +80,15 @@ export async function GET(request: NextRequest) {
   }
 
   if (!duePosts || duePosts.length === 0) {
-    return NextResponse.json({ published: 0 })
+    return NextResponse.json({ published: 0, releasedStuck })
   }
 
   let publishedCount = 0
 
   for (const post of duePosts) {
+    // A post claimed with too little time left would be cut off mid-publish.
+    if (Date.now() - startedAt > TIME_BUDGET_MS) break
+
     // Claim atomically: only the run that moves the row out of 'scheduled'
     // publishes it, so overlapping runs cannot post the same item twice.
     const { data: claimed, error: claimError } = await supabase
@@ -107,5 +167,5 @@ export async function GET(request: NextRequest) {
     if (status === 'posted') publishedCount++
   }
 
-  return NextResponse.json({ published: publishedCount, total: duePosts.length })
+  return NextResponse.json({ published: publishedCount, total: duePosts.length, releasedStuck })
 }

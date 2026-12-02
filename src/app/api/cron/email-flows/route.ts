@@ -7,14 +7,16 @@ export const dynamic = 'force-dynamic'
 export const maxDuration = 60
 
 import { NextRequest, NextResponse } from 'next/server'
-import { isCronAuthorized } from '@/lib/auth/cron-auth'
+import { runCron } from '@/lib/ops/cron'
 import { runFlows } from '@/lib/email/flows'
 import { dayKey, raiseAlert } from '@/lib/email/alerts'
 
 export async function GET(request: NextRequest) {
-  if (!isCronAuthorized(request, 'cron/email-flows')) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  }
+  return runCron('cron/email-flows', request, () => run())
+}
+
+/** The job itself. runCron has already checked the cron secret, and records and alerts on the outcome. */
+async function run(): Promise<NextResponse> {
 
   try {
     return NextResponse.json(await runFlows())

@@ -9,6 +9,7 @@ register('../loader.mjs', import.meta.url, {
     swaps: {
       [path.join(src, 'lib/referral/helpers.ts')]: fakes,
       [path.join(src, 'lib/tracking/order-attribution.ts')]: fakes,
+      [path.join(src, 'lib/ops/alerts.ts')]: fakes,
     },
   },
 })

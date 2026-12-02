@@ -52,6 +52,7 @@ import {
   Mail,
   Settings,
   Contact,
+  ShoppingBag,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { canOpenAdminPath, isUnder } from '@/lib/auth/admin-access'
@@ -68,6 +69,7 @@ type NavItem = {
 const ALL_NAV_ITEMS: NavItem[] = [
   { href: '/admin', label: 'Dashboard', icon: LayoutDashboard },
   { href: '/admin/loyalty', label: 'Loyalty', icon: Trophy },
+  { href: '/admin/orders', label: 'Orders', icon: ShoppingBag },
   { href: '/admin/ugc', label: 'UGC', icon: Camera },
   { href: '/admin/referrals', label: 'Referrals', icon: Share2 },
   { href: '/referral-hq', label: 'Referral HQ', icon: Compass },

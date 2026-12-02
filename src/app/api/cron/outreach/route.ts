@@ -12,7 +12,7 @@ export const dynamic = 'force-dynamic'
 export const maxDuration = 60
 
 import { NextRequest, NextResponse } from 'next/server'
-import { isCronAuthorized } from '@/lib/auth/cron-auth'
+import { runCron } from '@/lib/ops/cron'
 import { runOutreach } from '@/lib/gmail/outreach-run'
 import { dayKey, raiseAlert } from '@/lib/email/alerts'
 
@@ -20,9 +20,11 @@ import { dayKey, raiseAlert } from '@/lib/email/alerts'
 const TIME_BUDGET_MS = 45_000
 
 export async function GET(request: NextRequest) {
-  if (!isCronAuthorized(request, 'cron/outreach')) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  }
+  return runCron('cron/outreach', request, () => run())
+}
+
+/** The job itself. runCron has already checked the cron secret, and records and alerts on the outcome. */
+async function run(): Promise<NextResponse> {
 
   try {
     const result = await runOutreach(Date.now() + TIME_BUDGET_MS)

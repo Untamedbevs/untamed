@@ -13,6 +13,10 @@
  * its points. docs/statecharts/order-points/ has the model this was checked with.
  *
  * Receipt uploads are now reserved for IN-STORE / ON-PREMISE purchases.
+ *
+ * An order can also be saved with its points HELD instead of credited (see
+ * lib/loyalty/purchase-eligibility.ts). That only happens when
+ * REWARDS_ELIGIBILITY_ENFORCED is on; by default every order is credited.
  */
 
 import { randomUUID } from 'crypto'
@@ -22,6 +26,11 @@ import { applyOrderAttribution } from '@/lib/tracking/order-attribution'
 import { attributionBelongsToOrder, isUuid } from '@/lib/tracking/attribution-window'
 import { recordCheckoutConsent } from '@/lib/messaging/checkout-consent'
 import type { AccelPayJson } from '@/lib/shop/accelpay-json'
+import { purchaseHoldReason, type PurchaseHoldReason } from '@/lib/loyalty/purchase-eligibility'
+import { handleOrderCancelled, isCancelledStatus, syncSaleStatus } from '@/lib/loyalty/order-status'
+import { normalizeStateCode } from '@/lib/rewards/states'
+import { settings } from '@/lib/settings'
+import { raiseOpsAlert } from '@/lib/ops/alerts'
 
 export interface ParsedSaleItem {
   listingId?: number
@@ -45,6 +54,13 @@ export interface ParsedSale {
   packCount: number
   /** The checkout marketing checkbox (`buyerAcceptsMarketing`); null when absent. */
   acceptsMarketing: boolean | null
+  /** Two-letter ship-to state (AccelPay's `shippingDetail.province`), or null when unknown. */
+  shipState?: string | null
+  /**
+   * AccelPay's retailer sale ids for this order. Shipment events carry these,
+   * not the brand sale id, so they are how a shipment finds its order.
+   */
+  retailerSaleIds?: number[]
   /** Original payload, stored for debugging since AccelPay shapes can change. */
   raw?: unknown
 }
@@ -52,6 +68,8 @@ export interface ParsedSale {
 export type CreditResult =
   | { status: 'credited'; orderId: string; memberId: string; points: number }
   | { status: 'pending'; orderId: string; points: number }
+  /** Saved, with its points held (not credited) for `reason`. */
+  | { status: 'held'; orderId: string; reason: PurchaseHoldReason }
   | { status: 'duplicate' }
 
 // ---------------------------------------------------------------------------
@@ -92,6 +110,39 @@ function str(value: unknown): string | null {
   if (typeof value !== 'string') return null
   const t = value.trim()
   return t.length ? t : null
+}
+
+/**
+ * The ship-to state of a sale: AccelPay's `shippingDetail.province` (a
+ * two-letter code on live orders), on the sale or on one of its retailer
+ * sales. Null when absent or not a US state.
+ */
+export function shipStateFromSale(sale: AccelPayJson | null | undefined): string | null {
+  if (!sale || typeof sale !== 'object') return null
+  const candidates: unknown[] = [sale.shippingDetail]
+  if (Array.isArray(sale.retailerSales)) {
+    for (const retailerSale of sale.retailerSales) candidates.push(retailerSale?.shippingDetail)
+  }
+  for (const detail of candidates) {
+    if (!detail || typeof detail !== 'object') continue
+    const d = detail as AccelPayJson
+    const country = str(d.country)?.toUpperCase()
+    if (country && country !== 'US' && country !== 'USA') continue
+    const state = normalizeStateCode(d.province ?? d.state ?? d.stateCode)
+    if (state) return state
+  }
+  return null
+}
+
+/** The retailer sale ids on a sale payload (`retailerSales[].id`). */
+export function retailerSaleIdsFromSale(sale: AccelPayJson | null | undefined): number[] {
+  if (!sale || !Array.isArray(sale.retailerSales)) return []
+  const ids = new Set<number>()
+  for (const retailerSale of sale.retailerSales) {
+    const id = num(retailerSale?.id)
+    if (Number.isSafeInteger(id) && id > 0) ids.add(id)
+  }
+  return [...ids]
 }
 
 /**
@@ -198,6 +249,8 @@ export function parseAccelPaySale(body: unknown): ParsedSale | null {
     items,
     packCount: packCountFromItems(items),
     acceptsMarketing: bool(sale?.buyerAcceptsMarketing ?? root?.buyerAcceptsMarketing ?? b.buyerAcceptsMarketing),
+    shipState: shipStateFromSale(sale) ?? shipStateFromSale(root),
+    retailerSaleIds: retailerSaleIdsFromSale(Array.isArray(sale?.retailerSales) ? sale : root),
     raw: body,
   }
 }
@@ -213,19 +266,27 @@ export function parseAccelPaySale(body: unknown): ParsedSale | null {
  * the member inherits the visitor's first-touch UTM attribution and the visitor
  * is linked back to the new member. Idempotent on the unique email.
  */
+interface OrderMember {
+  id: string
+  /** Alcohol licensees and their staff can never earn (migration 00028). */
+  isTradeAccount: boolean
+}
+
 async function ensureMemberForOrder(
   admin: SupabaseClient,
   args: { email: string; firstName: string | null; visitorFingerprint: string | null }
-): Promise<string | null> {
+): Promise<OrderMember | null> {
   const normalized = args.email.toLowerCase().trim()
   if (!normalized) return null
 
   const existing = await admin
     .from('loyalty_members')
-    .select('id')
+    .select('id, is_trade_account')
     .eq('email', normalized)
     .maybeSingle()
-  if (existing.data) return existing.data.id as string
+  if (existing.data) {
+    return { id: existing.data.id as string, isTradeAccount: existing.data.is_trade_account === true }
+  }
 
   // First-touch attribution waterfall when we know the visitor.
   let visitor:
@@ -278,10 +339,10 @@ async function ensureMemberForOrder(
     if ((error as { code?: string }).code === '23505') {
       const { data: raced } = await admin
         .from('loyalty_members')
-        .select('id')
+        .select('id, is_trade_account')
         .eq('email', normalized)
         .maybeSingle()
-      if (raced) return raced.id as string
+      if (raced) return { id: raced.id as string, isTradeAccount: raced.is_trade_account === true }
     }
     console.error('[ensureMemberForOrder] insert failed:', error)
     return null
@@ -308,7 +369,7 @@ async function ensureMemberForOrder(
     console.error('[ensureMemberForOrder] referral participant failed:', err)
   }
 
-  return memberId
+  return { id: memberId, isTradeAccount: false }
 }
 
 // ---------------------------------------------------------------------------
@@ -321,11 +382,25 @@ interface CreditRow {
 }
 
 /**
+ * Why this sale's points must be held rather than credited, or null. Always
+ * null unless a setting asks for it (lib/settings.ts), so by default every
+ * order is credited exactly as before.
+ */
+function holdReasonForSale(sale: ParsedSale, member: OrderMember | null): PurchaseHoldReason | null {
+  // A sale that arrives already cancelled never earns when reversals are on.
+  if (settings.reversePointsOnRefund() && isCancelledStatus(sale.status)) return 'cancelled'
+  return purchaseHoldReason({ purchaseState: sale.shipState, isTradeAccount: member?.isTradeAccount })
+}
+
+/**
  * Record an AccelPay sale and credit points. Idempotent: a sale id we've
  * already stored is a no-op (`duplicate`), unless an earlier delivery left
  * that order unclaimed, in which case this delivery credits it. For any order
  * with an email we provision a customer immediately; `pending` is only
- * returned for the rare sale with no buyer email (or no points). Always
+ * returned for the rare sale with no buyer email (or no points). `held` means
+ * the order was saved but a setting keeps its points back (see
+ * holdReasonForSale); staff release it in Admin -> Orders. A duplicate
+ * delivery refreshes the saved status and acts on a cancellation. Always
  * applies order attribution (UTM/visitor + referral) before returning.
  */
 export async function creditOnlineOrder(
@@ -356,11 +431,14 @@ export async function creditOnlineOrder(
     visitorFingerprint = priorAttribution.visitor_fingerprint as string
   }
 
-  const memberId = email
+  const member = email
     ? await ensureMemberForOrder(admin, { email, firstName, visitorFingerprint })
     : null
+  const memberId = member?.id ?? null
+  const holdReason = holdReasonForSale(sale, member)
 
-  // Save the order and credit it in one locked, all-or-nothing call.
+  // Save the order and credit it (or hold its points) in one locked,
+  // all-or-nothing call.
   const { data, error } = await admin.rpc('loyalty_credit_online_order', {
     p_order: {
       accelpay_sale_id: sale.saleId,
@@ -375,6 +453,9 @@ export async function creditOnlineOrder(
       points_awarded: points,
       items: sale.items,
       raw_payload: sale.raw ?? null,
+      ship_state: sale.shipState ?? null,
+      retailer_sale_ids: sale.retailerSaleIds ?? [],
+      points_hold_reason: holdReason,
     },
     p_member_id: memberId,
   })
@@ -392,10 +473,44 @@ export async function creditOnlineOrder(
     }
   }
 
+  // A hold was asked for but the order was credited: the database is still on
+  // the function from before migration 00043, which ignores holds. Say so
+  // loudly rather than let an eligibility rule fail silently.
+  if (holdReason && row.result === 'credited') {
+    await raiseOpsAlert({
+      kind: 'config',
+      severity: 'critical',
+      scope: 'orders',
+      message: `Order #${sale.saleId} was credited although its points should have been held (${holdReason}). Migration 00043 has not been applied to this database.`,
+      details: { saleId: sale.saleId, holdReason },
+      dedupeKey: 'orders:hold-ignored:migration-00043',
+    })
+  }
+
+  // A repeat delivery can carry a newer status (processing -> complete, or a
+  // cancellation). The first delivery already saved its own.
+  if (row.result === 'duplicate') {
+    try {
+      await syncSaleStatus(admin, row.order_id, sale.status)
+    } catch (err) {
+      console.error('[orders] status sync failed for sale', sale.saleId, err)
+    }
+  } else if (isCancelledStatus(sale.status)) {
+    // First seen already cancelled: mark it, and reverse or alert.
+    try {
+      await handleOrderCancelled(admin, row.order_id, `AccelPay status "${sale.status}"`)
+    } catch (err) {
+      console.error('[orders] cancellation handling failed for sale', sale.saleId, err)
+    }
+  }
+
   // Attribution is idempotent, so a duplicate delivery still applies it in
   // case it arrived after the original processing run.
   await applyOrderAttribution(admin, sale.saleId)
 
+  if (row.result === 'held') {
+    return { status: 'held', orderId: row.order_id, reason: holdReason ?? 'state_unknown' }
+  }
   if (row.result === 'duplicate') return { status: 'duplicate' }
   if (row.result === 'credited' && memberId) {
     return { status: 'credited', orderId: row.order_id, memberId, points: row.points }

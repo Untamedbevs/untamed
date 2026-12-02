@@ -81,8 +81,9 @@ test('the middleware runs on every admin and deck request', () => {
 
 test('every admin API route checks who is calling', () => {
   const dir = path.join(src, 'app/api/admin')
-  const guard = /resolve(Staff|MemberDataStaff|Admin|MarketingSender)\(|requireSuperAdmin\(|isCronAuthorized\(|requireStaffRole\(/
+  // runCron checks the cron secret before it runs the job.
+  const guard = /resolve(Staff|MemberDataStaff|Admin|MarketingSender)\(|requireSuperAdmin\(|isCronAuthorized\(|runCron\(/
   for (const file of sourceFiles(dir).filter((f) => f.endsWith('route.ts'))) {
-    assert.match(fs.readFileSync(file, 'utf8'), guard, `${path.relative(src, file)} has no staff or cron check`)
+    assert.ok(guard.test(fs.readFileSync(file, 'utf8')), `${path.relative(src, file)} has no staff or cron check`)
   }
 })

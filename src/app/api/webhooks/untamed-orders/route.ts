@@ -4,6 +4,7 @@ import { creditOnlineOrder, parseAccelPaySale } from '@/lib/loyalty/orders'
 import { captureWebhookEvent } from '@/lib/shop/webhook-capture'
 import { isAccelPayWebhookAuthorized } from '@/lib/shop/webhook-auth'
 import { sendOrderPurchaseToMeta } from '@/lib/tracking/order-meta-purchase'
+import { reportError } from '@/lib/ops/alerts'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -37,7 +38,7 @@ export async function POST(request: NextRequest) {
   if (!sale) {
     // Unparseable (e.g. an AccelPay test ping). Ack with 200 so it isn't retried
     // forever, but log the raw body so we can adapt the parser if shapes change.
-    console.warn('[webhooks/untamed-orders] could not parse sale from payload:', body)
+    console.warn('[webhooks/untamed-orders] could not parse a sale from the payload; it is stored in webhook_events')
     return NextResponse.json({ ok: true, ignored: true })
   }
 
@@ -48,7 +49,9 @@ export async function POST(request: NextRequest) {
     await sendOrderPurchaseToMeta(admin, sale.saleId, { requireBrowserContext: true })
     return NextResponse.json({ ok: true, result: result.status })
   } catch (err) {
-    console.error('[webhooks/untamed-orders] processing failed:', err)
+    // The delivery is stored in webhook_events; a 500 asks AccelPay to retry,
+    // and the hourly reconcile picks the sale up if it doesn't.
+    await reportError('webhooks/untamed-orders', err, { saleId: sale.saleId })
     return NextResponse.json({ error: 'Processing failed' }, { status: 500 })
   }
 }

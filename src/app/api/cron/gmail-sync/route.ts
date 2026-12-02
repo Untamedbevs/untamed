@@ -12,7 +12,7 @@ export const dynamic = 'force-dynamic'
 export const maxDuration = 60
 
 import { NextRequest, NextResponse } from 'next/server'
-import { isCronAuthorized } from '@/lib/auth/cron-auth'
+import { runCron } from '@/lib/ops/cron'
 import { isGmailConfigured } from '@/lib/gmail/client'
 import { runGmailSync } from '@/lib/gmail/sync'
 import { dayKey, raiseAlert } from '@/lib/email/alerts'
@@ -21,9 +21,11 @@ import { dayKey, raiseAlert } from '@/lib/email/alerts'
 const TIME_BUDGET_MS = 45_000
 
 export async function GET(request: NextRequest) {
-  if (!isCronAuthorized(request, 'cron/gmail-sync')) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  }
+  return runCron('cron/gmail-sync', request, () => run())
+}
+
+/** The job itself. runCron has already checked the cron secret, and records and alerts on the outcome. */
+async function run(): Promise<NextResponse> {
 
   if (!isGmailConfigured()) {
     return NextResponse.json({ skipped: 'not configured' })

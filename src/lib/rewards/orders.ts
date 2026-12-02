@@ -85,17 +85,26 @@ export async function loadMemberOrders(
   member: { id: string; email: string },
   limit = 24
 ): Promise<MemberOrder[]> {
-  const { data } = await admin
-    .from('loyalty_orders')
-    .select('id, created_at, status, total_cents, pack_count, points_awarded, items')
-    .eq('member_id', member.id)
-    .order('created_at', { ascending: false })
-    .limit(limit)
+  const BASE = 'id, created_at, status, total_cents, pack_count, points_awarded, items'
+  const load = (columns: string) =>
+    admin
+      .from('loyalty_orders')
+      .select(columns)
+      .eq('member_id', member.id)
+      .order('created_at', { ascending: false })
+      .limit(limit)
 
-  const orders: MemberOrder[] = (data || []).map((o) => ({
+  // fulfillment_status and cancelled_at arrive with migration 00043; until it
+  // is applied the query falls back to the columns that have always existed.
+  let { data, error } = await load(`${BASE}, fulfillment_status, cancelled_at`)
+  if (error) ({ data, error } = await load(BASE))
+  if (error) console.error('[rewards/orders] could not load orders:', error.message)
+
+  const rows = (data || []) as unknown as Array<Record<string, unknown>>
+  const orders: MemberOrder[] = rows.map((o) => ({
     id: o.id as string,
     placedAt: o.created_at as string,
-    status: (o.status as string) || 'processing',
+    status: memberOrderStatus(o),
     totalCents: (o.total_cents as number) ?? 0,
     packCount: (o.pack_count as number) ?? 0,
     pointsAwarded: (o.points_awarded as number) ?? 0,
@@ -106,12 +115,30 @@ export async function loadMemberOrders(
   return orders
 }
 
+/**
+ * The one status a member sees for an order: cancelled if it was, otherwise
+ * how far its shipment has got when the carrier has told us, otherwise
+ * AccelPay's sale status.
+ */
+function memberOrderStatus(order: Record<string, unknown>): string {
+  const sale = (order.status as string | null) || 'processing'
+  if (order.cancelled_at) return /refund/i.test(sale) ? 'refunded' : 'cancelled'
+  return (order.fulfillment_status as string | null) || sale
+}
+
 export const ORDER_STATUS: Record<string, { label: string; tone: string }> = {
   processing: { label: 'On its way', tone: '#FFD700' },
   fulfilled: { label: 'Delivered', tone: '#39FF14' },
   complete: { label: 'Delivered', tone: '#39FF14' },
   cancelled: { label: 'Cancelled', tone: '#FF6B6B' },
   refunded: { label: 'Refunded', tone: '#A0A0A0' },
+  // Shipment progress (loyalty_orders.fulfillment_status).
+  info_received: { label: 'Getting packed', tone: '#FFD700' },
+  processed: { label: 'Getting packed', tone: '#FFD700' },
+  in_transit: { label: 'On its way', tone: '#FFD700' },
+  out_for_delivery: { label: 'Out for delivery', tone: '#FFD700' },
+  delivery_attempt: { label: 'Delivery attempted', tone: '#FF8C2A' },
+  delivered: { label: 'Delivered', tone: '#39FF14' },
 }
 
 export const formatUsd = (cents: number) =>

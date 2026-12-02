@@ -1,9 +1,10 @@
-import { NextRequest, NextResponse } from 'next/server'
-import { isCronAuthorized } from '@/lib/auth/cron-auth'
+import { NextRequest } from 'next/server'
 import { reconcileStuckVideoAssets } from '@/lib/video/mediaconvert'
+import { runCron } from '@/lib/ops/cron'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
+export const maxDuration = 60
 
 /**
  * Reconciles UGC video assets whose MediaConvert outputs have landed in S3 but
@@ -13,10 +14,8 @@ export const runtime = 'nodejs'
  * Also accepts a manual GET (with CRON_SECRET) for on-demand reconciliation.
  */
 export async function GET(request: NextRequest) {
-  if (!isCronAuthorized(request, 'cron/reconcile-ugc')) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  }
-
-  const result = await reconcileStuckVideoAssets()
-  return NextResponse.json({ ok: true, ...result })
+  return runCron('cron/reconcile-ugc', request, async () => {
+    const result = await reconcileStuckVideoAssets()
+    return { ok: true, ...result }
+  })
 }
