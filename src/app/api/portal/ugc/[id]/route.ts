@@ -96,8 +96,8 @@ export async function DELETE(
     if (deleteError) throw new Error(`could not delete the post: ${deleteError.message}`)
     if (!withdrawn || withdrawn.length === 0) {
       return NextResponse.json(
-        { error: 'This post has just been reviewed, so it can no longer be deleted. Contact support if needed.' },
-        { status: 409 }
+        { error: 'Cannot delete after review. Contact support if needed.' },
+        { status: 400 }
       )
     }
 

@@ -94,32 +94,42 @@ export function isCartBlockedOnLocalhost(): boolean {
   return typeof window !== 'undefined' && window.location.host.includes('localhost')
 }
 
-/**
- * Whether AccelPay's cart is on the page. brand.js adds an iframe with this id
- * when it loads; if the script was blocked (a content blocker, a network
- * problem, an AccelPay outage) there is no cart to add to.
- */
-export function isCartLoaded(): boolean {
-  return typeof document !== 'undefined' && !!document.getElementById('accelpay-iframe')
+/** The AccelPay cart frame and its origin, or null when it is not on the page. */
+function cartFrame(): { window: Window; origin: string } | null {
+  const iframe = document.getElementById('accelpay-iframe') as HTMLIFrameElement | null
+  if (!iframe?.contentWindow || !iframe.src) return null
+  try {
+    return { window: iframe.contentWindow, origin: new URL(iframe.src).origin }
+  } catch {
+    return null
+  }
 }
 
-/** Resolves true as soon as the cart is on the page, or false after `timeoutMs`. */
-export function waitForCart(timeoutMs = 8000): Promise<boolean> {
+/**
+ * Resolves true once AccelPay's cart frame says it holds items (`bc-add-item`,
+ * or a `bc-update` with a non-empty count), false if it says nothing within
+ * `timeoutMs`. Only messages from the cart frame itself count. Used when the
+ * page reopens through the cart link: the boxes are only "in your cart" once
+ * the cart says so, not because the link was followed.
+ */
+export function waitForCartContents(timeoutMs = 12000): Promise<boolean> {
   return new Promise((resolve) => {
-    if (isCartLoaded()) {
-      resolve(true)
-      return
+    let done = false
+    const finish = (ok: boolean) => {
+      if (done) return
+      done = true
+      window.removeEventListener('message', onMessage)
+      clearTimeout(timer)
+      resolve(ok)
     }
-    const started = Date.now()
-    const timer = setInterval(() => {
-      if (isCartLoaded()) {
-        clearInterval(timer)
-        resolve(true)
-      } else if (Date.now() - started >= timeoutMs) {
-        clearInterval(timer)
-        resolve(false)
-      }
-    }, 200)
+    const onMessage = (event: MessageEvent) => {
+      const frame = cartFrame()
+      if (!frame || event.origin !== frame.origin || event.source !== frame.window) return
+      const action = event.data?.action
+      if (action === 'bc-add-item' || (action === 'bc-update' && Number(event.data.value) > 0)) finish(true)
+    }
+    const timer = setTimeout(() => finish(false), timeoutMs)
+    window.addEventListener('message', onMessage)
   })
 }
 

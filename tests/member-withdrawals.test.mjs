@@ -62,8 +62,9 @@ for (const c of cases) {
       }
     })
     const response = await remove(c)
-    assert.equal(response.status, 409)
-    assert.match((await response.json()).error, /just been reviewed/)
+    assert.equal(response.status, 400)
+    // R9: the message main shows for a reviewed item.
+    assert.equal((await response.json()).error, 'Cannot delete after review. Contact support if needed.')
     assert.equal(db.tables[c.table].length, 1, 'the approved record is still there')
     assert.equal(db.tables[c.table][0].status, 'approved')
     assert.deepEqual(deletedKeys(), [], 'and so is the photo that earned the points (it used to be deleted)')

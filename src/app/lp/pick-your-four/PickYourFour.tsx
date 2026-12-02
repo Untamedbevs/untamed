@@ -20,7 +20,7 @@ import {
   openCart,
   openSideCart,
   parseItemsParam,
-  waitForCart,
+  waitForCartContents,
   type CartLine,
 } from '@/lib/shop/accelpay'
 import {
@@ -75,11 +75,6 @@ export function PickYourFour({ siteNav = false }: { siteNav?: boolean }) {
   const [ctaInView, setCtaInView] = useState(true)
   /** Boxes just sent to the cart; drives the "in your cart" state. */
   const [justAdded, setJustAdded] = useState(0)
-  /**
-   * The checkout cart never appeared on the page (blocked, offline, or
-   * AccelPay is down). Shown instead of pretending the boxes were added.
-   */
-  const [cartFailed, setCartFailed] = useState(false)
   const builderRef = useRef<HTMLDivElement>(null)
   const reduceMotion = useReducedMotion()
   const promo = isHolidayPromoActive()
@@ -92,16 +87,18 @@ export function PickYourFour({ siteNav = false }: { siteNav?: boolean }) {
       return
     }
     // Arrived through the cart-link fallback. The cart loads those boxes
-    // itself, but only if it is actually on the page: confirm that before
-    // saying they are in the cart. If it never appears, put the picks back in
-    // the slots and say so, rather than show a "View cart" that opens nothing.
+    // itself, so they are only "in your cart" once the cart says it holds
+    // them; until then the button shows it is adding. If the cart never
+    // confirms (blocked, offline), the picks go back in the slots.
     const linked = parseItemsParam(params.get('items'))
     const inCart = Object.values(linked).reduce((a, b) => a + b, 0)
     if (!inCart) return
     let current = true
-    waitForCart().then((loaded) => {
+    setAddingKey('builder')
+    waitForCartContents().then((confirmed) => {
       if (!current) return
-      if (loaded) {
+      setAddingKey(null)
+      if (confirmed) {
         setJustAdded(inCart)
         return
       }
@@ -110,7 +107,6 @@ export function PickYourFour({ siteNav = false }: { siteNav?: boolean }) {
         for (let i = 0; i < (linked[cartKey(drink)] ?? 0) && picks.length < MAX_BOXES; i++) picks.push(drink.slug)
       }
       setBoxes(picks)
-      setCartFailed(true)
     })
     return () => {
       current = false
@@ -146,7 +142,6 @@ export function PickYourFour({ siteNav = false }: { siteNav?: boolean }) {
   const box = drinks[0]
 
   function add(slug: string) {
-    setCartFailed(false)
     setJustAdded(0)
     setBoxes((prev) => (prev.length >= MAX_BOXES ? prev : [...prev, slug]))
   }
@@ -188,14 +183,6 @@ export function PickYourFour({ siteNav = false }: { siteNav?: boolean }) {
     }
 
     setAddingKey(key)
-    setCartFailed(false)
-    // The cart script loads after the page. Give it a moment before deciding
-    // it isn't coming; without a cart there is nothing to hand the boxes to.
-    if (!(await waitForCart())) {
-      setAddingKey(null)
-      setCartFailed(true)
-      return false
-    }
     trackLinkAddToCart({ value: cents / 100, contentIds: lines.map((l) => l.variantId) })
     const pending = addItemsToCart(lines)
     openSideCart()
@@ -238,11 +225,7 @@ export function PickYourFour({ siteNav = false }: { siteNav?: boolean }) {
 
   // Never a dead button on arrival: with nothing picked, the button fills the four.
   const ctaEnabled = !addingKey && (count === 0 || canOrder)
-  /** Open the cart; if its own button isn't on the page yet, fall back to the cart link. */
-  const viewCart = () => {
-    if (!openSideCart()) openCart()
-  }
-  const onCta = showAdded ? viewCart : count === 0 ? () => applyPreset(MIXED_PACKS[0]) : addToCart
+  const onCta = showAdded ? openCart : count === 0 ? () => applyPreset(MIXED_PACKS[0]) : addToCart
   const ctaClass = ctaEnabled
     ? 'bg-gradient-to-r from-[#FFD700] to-[#FFA500] text-untamed-black hover:brightness-110 active:scale-[0.98]'
     : 'bg-white/10 text-white/40 cursor-not-allowed'
@@ -683,7 +666,7 @@ export function PickYourFour({ siteNav = false }: { siteNav?: boolean }) {
                       </p>
                       <button
                         type="button"
-                        onClick={() => (added ? viewCart() : void addPack(pack))}
+                        onClick={() => (added ? openCart() : void addPack(pack))}
                         disabled={!!addingKey}
                         className={`mt-3 flex h-11 items-center justify-center gap-1.5 rounded-full font-condensed text-sm font-bold uppercase tracking-wider transition active:scale-[0.98] ${
                           added ? 'border border-[#FFD700] text-[#FFD700]' : 'bg-gradient-to-r from-[#FFD700] to-[#FFA500] text-untamed-black'
@@ -793,39 +776,6 @@ export function PickYourFour({ siteNav = false }: { siteNav?: boolean }) {
           />
         )}
       </AnimatePresence>
-
-      {cartFailed && (
-        <div
-          role="alert"
-          className="fixed inset-x-3 top-3 z-50 mx-auto max-w-xl rounded-xl border border-[#FF8C2A]/60 bg-untamed-black px-4 py-3 text-sm text-untamed-white shadow-2xl"
-        >
-          <p className="font-semibold text-[#FFB877]">We couldn&apos;t open the cart.</p>
-          <p className="mt-1 text-untamed-white-muted">
-            Nothing was added, and your picks are still here. Checkout is loaded from our payment partner, and
-            something stopped it: usually a content or ad blocker, or a weak connection. Turn off blockers for this
-            site, then try again.
-          </p>
-          <div className="mt-3 flex flex-wrap items-center gap-3">
-            <button
-              type="button"
-              onClick={() => window.location.reload()}
-              className="rounded-full bg-[#FFD700] px-4 py-1.5 text-xs font-bold uppercase tracking-wider text-untamed-black"
-            >
-              Reload and try again
-            </button>
-            <a href="/contact" className="text-xs text-[#FFD700] underline underline-offset-2">
-              Still stuck? Contact us
-            </a>
-            <button
-              type="button"
-              onClick={() => setCartFailed(false)}
-              className="ml-auto text-xs text-untamed-white-muted underline underline-offset-2"
-            >
-              Dismiss
-            </button>
-          </div>
-        </div>
-      )}
 
       {localCartUrl && (
         <p className="fixed inset-x-3 top-3 z-50 rounded-xl border border-[#FFD700]/50 bg-untamed-black px-4 py-3 text-sm text-untamed-white shadow-2xl">

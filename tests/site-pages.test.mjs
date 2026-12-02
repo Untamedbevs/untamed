@@ -71,18 +71,14 @@ test('server-side failures (already reported with full detail) and floods raise 
 // Error pages, search engines and response headers
 // ---------------------------------------------------------------------------
 
-test('a failed page reports itself and offers a retry, in plain system wording', () => {
-  for (const file of ['src/app/error.tsx', 'src/app/global-error.tsx']) {
-    assert.ok(existsSync(path.join(root, file)), `${file} is missing`)
-    const source = readFileSync(path.join(root, file), 'utf8')
-    assert.match(source, /^'use client'/, 'error boundaries must be client components')
-    assert.match(source, /reportClientError\(error/)
-    assert.match(source, /onClick=\{reset\}/)
-    assert.match(source, /Something went wrong\. Please try again\./)
-  }
-  const global = readFileSync(path.join(root, 'src/app/global-error.tsx'), 'utf8')
-  assert.match(global, /<html/, 'the last-resort page must bring its own <html>')
-  assert.match(global, /<body/)
+test('R9: a failed page shows the framework\'s own screen, as on main, and still reports itself', () => {
+  assert.equal(existsSync(path.join(root, 'src/app/error.tsx')), false, 'no page-level error screen of our own')
+  const source = readFileSync(path.join(root, 'src/app/global-error.tsx'), 'utf8')
+  assert.match(source, /^'use client'/, 'error boundaries must be client components')
+  assert.match(source, /from 'next\/dist\/client\/components\/builtin\/global-error'/, 'renders Next\'s default screen')
+  assert.match(source, /reportClientError\(error/)
+  assert.doesNotMatch(source, /<(p|h\d|button|div|main|html|body)\b|Something went wrong|Try again/, 'no wording or layout of its own')
+  assert.ok(existsSync(path.join(root, 'node_modules/next/dist/client/components/builtin/global-error.js')), 'the default screen exists in this Next version')
 })
 
 test('pages, copy and search listings the client decides are not added by this branch', () => {

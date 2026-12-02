@@ -9,9 +9,7 @@ import {
   formatAddress,
   isOnPremiseLocation,
   LOCATION_TYPE_LABELS,
-  originNotice,
   type GeoPoint,
-  type OriginStatus,
   type PublicRetailLocation,
 } from '@/lib/retail/locations'
 
@@ -19,7 +17,6 @@ interface LocatorResponse {
   locations: PublicRetailLocation[]
   origin: GeoPoint | null
   originLabel: string | null
-  originStatus?: OriginStatus
 }
 
 /** The page's own message for a list that would not load. */
@@ -30,7 +27,6 @@ export function StoreLocator() {
   const [loading, setLoading] = useState(true)
   const [locating, setLocating] = useState(false)
   const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
   const [data, setData] = useState<LocatorResponse>({
     locations: [],
     origin: null,
@@ -41,7 +37,6 @@ export function StoreLocator() {
   const load = useCallback(async (params: URLSearchParams) => {
     setLoading(true)
     setError('')
-    setNotice('')
     let res: Response
     try {
       res = await fetch(`/api/locations?${params.toString()}`)
@@ -61,11 +56,7 @@ export function StoreLocator() {
         locations,
         origin,
         originLabel: json.originLabel || null,
-        originStatus: json.originStatus,
       })
-      // The search was understood but could not be used: say why the list
-      // below is not ordered by distance.
-      setNotice(originNotice(json.originStatus, params.get('near') || '') || '')
       setSelectedId(pickMostRelevantId(locations, origin))
     }
     setLoading(false)
@@ -151,7 +142,6 @@ export function StoreLocator() {
               onChange={(e) => setQuery(e.target.value)}
               placeholder="City or ZIP — Fort Myers, 32803"
               aria-label="City or ZIP code"
-              autoComplete="postal-code"
               maxLength={120}
               className="flex-1 rounded-full border border-untamed-white/15 bg-untamed-black-card px-5 py-3 text-untamed-white placeholder:text-[#666] focus:outline-none focus:border-[#9B30FF]"
             />
@@ -173,11 +163,6 @@ export function StoreLocator() {
           {data.originLabel && (
             <p className="mt-3 text-sm text-untamed-white-muted">
               Closest buy and try spots near {data.originLabel}
-            </p>
-          )}
-          {notice && (
-            <p role="status" className="mt-3 text-sm text-[#FFD700]">
-              {notice}
             </p>
           )}
           {error && (

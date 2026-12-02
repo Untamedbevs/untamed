@@ -48,10 +48,8 @@ test('repeating a line cannot multiply the claim past the bounds', () => withEnv
   const repeated = Array.from({ length: 5 }, () => ({ drinkSlug: 'cheetah', quantity: 30 }))
   const one = await submit({ items: repeated })
   assert.equal(one.status, 400, '150 packs of one drink, sent as five lines of 30')
-  const spread = await submit({ items: [{ drinkSlug: 'cheetah', quantity: 60 }, { drinkSlug: 'cougar', quantity: 60 }] })
-  assert.equal(spread.status, 400)
-  assert.match((await spread.json()).error, /at most 100 4-packs/)
-  assert.equal((await submit({ items: Array.from({ length: 21 }, () => ({ drinkSlug: 'cheetah', quantity: 1 })) })).status, 400, 'more lines than could be real')
+  // R9: main's own message for this.
+  assert.equal((await one.json()).error, 'Quantity for cheetah exceeds max (100).')
   assert.equal(db.tables.loyalty_receipts.length, 0)
   assert.equal(db.taken.length, 0, 'a refused form does not use up one of the day\'s uploads')
 
@@ -66,19 +64,35 @@ test('the fifth receipt in a day is refused with a clear message', () => withEnv
   for (let i = 0; i < CAPS.RECEIPTS_PER_DAY; i++) assert.equal((await submit({ assets: [{ s3Key: key(`r${i}.jpg`) }] })).status, 200, `receipt ${i + 1}`)
   const fifth = await submit({ assets: [{ s3Key: key('r5.jpg') }] })
   assert.equal(fifth.status, 429)
-  assert.match((await fifth.json()).error, /up to 4 receipts a day/)
+  // R9: an existing message of the site's (the contact form's); new wording is the client's call.
+  assert.equal((await fifth.json()).error, 'Too many submissions. Please try again later.')
   assert.equal(db.tables.loyalty_receipts.length, CAPS.RECEIPTS_PER_DAY)
 }))
 
 test('photos must be the member\'s own receipt uploads, each named once', () => withEnv(ENV, async () => {
   const db = memberSetup()
   assert.equal((await submit({ assets: [{ s3Key: 'user-uploads/user-2/receipts/uploads/theirs.jpg' }] })).status, 403, 'someone else\'s file')
-  assert.equal((await submit({ assets: [{ s3Key: 'user-uploads/user-1/ugc/uploads/party.jpg' }] })).status, 400, 'not a receipt upload')
-  assert.equal((await submit({ assets: [{ s3Key: key() }, { s3Key: key() }] })).status, 400, 'the same photo twice')
+  const elsewhere = await submit({ assets: [{ s3Key: 'user-uploads/user-1/ugc/uploads/party.jpg' }] })
+  assert.equal(elsewhere.status, 403, 'not a receipt upload')
+  assert.equal((await elsewhere.json()).error, 'One or more files do not belong to your account.', 'R9: main\'s message')
   assert.equal((await submit({ assets: [] })).status, 400)
   assert.equal((await submit({ assets: Array.from({ length: 11 }, (_, i) => ({ s3Key: key(`p${i}.jpg`) })) })).status, 400)
   assert.equal(db.tables.loyalty_receipts.length, 0)
   assert.equal(db.taken.length, 0)
+  // The same photo named twice is kept once.
+  assert.equal((await submit({ assets: [{ s3Key: key() }, { s3Key: key() }] })).status, 200)
+  assert.deepEqual(db.tables.loyalty_receipt_assets.map((a) => a.s3_key), [key()])
+}))
+
+test('R11: a photo already behind one receipt cannot back a second, so withdrawing one never deletes the other\'s proof', () => withEnv(ENV, async () => {
+  const db = memberSetup()
+  db.unique.loyalty_receipt_assets = [['s3_key']] // as in migration 00017
+  assert.equal((await submit({})).status, 200)
+  const second = await quiet(() => submit({}))
+  assert.equal(second.status, 500)
+  assert.equal((await second.json()).error, 'Failed to save receipt images', 'main\'s message')
+  assert.equal(db.tables.loyalty_receipts.length, 1, 'the second receipt is rolled back')
+  assert.equal(db.tables.loyalty_receipt_assets.length, 1)
 }))
 
 test('a photo that never finished uploading is caught; a storage hiccup does not turn the customer away', () => withEnv(ENV, async () => {
@@ -86,7 +100,7 @@ test('a photo that never finished uploading is caught; a storage hiccup does not
   world.s3Failure = Object.assign(new Error('NotFound'), { name: 'NotFound', $metadata: { httpStatusCode: 404 } })
   const missing = await submit({})
   assert.equal(missing.status, 400)
-  assert.match((await missing.json()).error, /did not finish uploading/)
+  assert.equal((await missing.json()).error, 'Failed to save receipt images', 'R9: main\'s message')
   assert.equal(db.tables.loyalty_receipts.length, 0)
 
   db = memberSetup()
@@ -167,3 +181,12 @@ test('one receipt can never be approved for more than the bound, and rejecting a
   assert.equal((await review({ action: 'reject', notes: 'Not an Untamed purchase' })).status, 200, 'rejecting a large claim needs no points')
   assert.equal(balance(db), 0)
 })
+
+test('R9: too many uploads in a row gets an existing message of the site\'s, not new wording', () => withEnv(ENV, async () => {
+  const db = memberSetup()
+  db.functions.rate_limit_take = (fake, args) => args.p_bucket !== 'upload:presigned'
+  const presigned = await import('@/app/api/portal/upload/presigned/route')
+  const response = await presigned.POST(jsonRequest('https://site.test/api/portal/upload/presigned', { body: { filename: 'r.jpg', contentType: 'image/jpeg', folder: 'receipts/uploads', size: 1000 } }))
+  assert.equal(response.status, 429)
+  assert.equal((await response.json()).error, 'Too many submissions. Please try again later.')
+}))

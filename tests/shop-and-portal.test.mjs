@@ -3,7 +3,10 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 const { signOutOfThisDevice } = await import('@/lib/auth/sign-out')
-const { isCartLoaded, waitForCart } = await import('@/lib/shop/accelpay')
+const { waitForCartContents } = await import('@/lib/shop/accelpay')
+const { readFileSync } = await import('node:fs')
+const path = await import('node:path')
+const root = path.resolve(import.meta.dirname, '..')
 const { AGE_GATE_PREFLIGHT, AGE_VERIFIED_KEY } = await import('@/lib/age-gate')
 
 // ---------------------------------------------------------------------------
@@ -22,24 +25,54 @@ test('the age-gate preflight never throws when the browser refuses storage', () 
   assert.deepEqual(run({ getItem: () => { throw new Error('SecurityError') } }), [], 'blocked storage means "ask", not a crash')
 })
 
-test('the shop only claims "in your cart" once the cart has really loaded', async () => {
-  const previous = globalThis.window
-  try {
-    globalThis.window = undefined
-    assert.equal(isCartLoaded(), false, 'on the server there is no cart')
-    const fakeDocument = { getElementById: () => null }
-    globalThis.window = { document: fakeDocument }
-    globalThis.document = fakeDocument
-    assert.equal(isCartLoaded(), false)
-    const started = Date.now()
-    assert.equal(await waitForCart(300), false, 'gives up, so the page can say the cart did not open')
-    assert.ok(Date.now() - started >= 250)
-    fakeDocument.getElementById = (id) => (id === 'accelpay-iframe' ? {} : null)
-    assert.equal(await waitForCart(300), true)
-  } finally {
-    globalThis.window = previous
-    delete globalThis.document
+/** A page with AccelPay's cart frame, whose messages the test sends. */
+function cartPage() {
+  const listeners = new Set()
+  const frameWindow = {}
+  const iframe = { src: 'https://cart.accelpay.test/cart?brand=1', contentWindow: frameWindow }
+  const previous = { window: globalThis.window, document: globalThis.document }
+  globalThis.document = { getElementById: (id) => (id === 'accelpay-iframe' ? iframe : null) }
+  globalThis.window = {
+    addEventListener: (type, fn) => type === 'message' && listeners.add(fn),
+    removeEventListener: (type, fn) => listeners.delete(fn),
   }
+  return {
+    frameWindow,
+    listeners,
+    post: (data, { origin = 'https://cart.accelpay.test', source = frameWindow } = {}) => {
+      for (const fn of [...listeners]) fn({ data, origin, source })
+    },
+    restore: () => Object.assign(globalThis, previous),
+  }
+}
+
+test('R8: boxes are only "in your cart" once the cart frame itself says it holds them', async () => {
+  const page = cartPage()
+  try {
+    const silent = waitForCartContents(200)
+    page.post({ action: 'bc-update', value: 4 }, { origin: 'https://evil.test' })
+    page.post({ action: 'bc-update', value: 4 }, { source: {} })
+    page.post({ action: 'bc-update', value: 0 })
+    assert.equal(await silent, false, 'another page, another frame, or an empty cart does not count')
+    assert.equal(page.listeners.size, 0, 'and it stops listening')
+
+    const confirmed = waitForCartContents(2000)
+    page.post({ action: 'bc-update', value: 4 })
+    assert.equal(await confirmed, true)
+    const added = waitForCartContents(2000)
+    page.post({ action: 'bc-add-item', value: { listingId: 'x' } })
+    assert.equal(await added, true)
+  } finally {
+    page.restore()
+  }
+})
+
+test('R8, R9: Pick Your Four keeps main\'s wording, and the cart link claims nothing before the cart confirms', () => {
+  const source = readFileSync(path.join(root, 'src/app/lp/pick-your-four/PickYourFour.tsx'), 'utf8')
+  assert.doesNotMatch(source, /couldn&apos;t open the cart|Reload and try again|cartFailed|Still stuck/, 'no banner of our own')
+  const arrival = source.slice(source.indexOf("params.get('items')"), source.indexOf("params.get('items')") + 1200)
+  assert.match(arrival, /waitForCartContents\(/, 'the cart-link arrival waits for the cart')
+  assert.doesNotMatch(arrival.slice(0, arrival.indexOf('waitForCartContents')), /setJustAdded\(/, 'and does not claim the boxes before it')
 })
 // ---------------------------------------------------------------------------
 // Signing out

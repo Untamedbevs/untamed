@@ -92,7 +92,17 @@ function toNominatimCandidate(hit: NominatimHit): GeocodeCandidate {
   }
 }
 
-async function nominatimSearch(query: string): Promise<GeocodeCandidate[]> {
+/**
+ * A lookup service that answered with an error (rate limited, down). With
+ * `strict`, that throws, so the caller can tell it from "no such place";
+ * otherwise it reads as no results, as it always has for the staff search.
+ */
+function refused(service: string, res: Response, strict: boolean): GeocodeCandidate[] {
+  if (strict) throw new Error(`${service} answered ${res.status}`)
+  return []
+}
+
+async function nominatimSearch(query: string, strict = false): Promise<GeocodeCandidate[]> {
   const url = new URL('https://nominatim.openstreetmap.org/search')
   url.searchParams.set('format', 'json')
   url.searchParams.set('addressdetails', '1')
@@ -105,7 +115,7 @@ async function nominatimSearch(query: string): Promise<GeocodeCandidate[]> {
     next: { revalidate: 0 },
     signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS),
   })
-  if (!res.ok) return []
+  if (!res.ok) return refused('nominatim', res, strict)
   const hits = (await res.json()) as NominatimHit[]
   return hits
     .map(toNominatimCandidate)
@@ -138,7 +148,7 @@ function streetFromCensus(match: CensusMatch): string | null {
   return match.matchedAddress?.split(',')[0] || null
 }
 
-async function censusSearch(query: string): Promise<GeocodeCandidate[]> {
+async function censusSearch(query: string, strict = false): Promise<GeocodeCandidate[]> {
   const url = new URL('https://geocoding.geo.census.gov/geocoder/locations/onelineaddress')
   url.searchParams.set('address', query)
   url.searchParams.set('benchmark', '4')
@@ -148,7 +158,7 @@ async function censusSearch(query: string): Promise<GeocodeCandidate[]> {
     next: { revalidate: 0 },
     signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS),
   })
-  if (!res.ok) return []
+  if (!res.ok) return refused('census', res, strict)
   const data = (await res.json()) as { result?: { addressMatches?: CensusMatch[] } }
   const matches = data.result?.addressMatches || []
   return matches
@@ -218,8 +228,9 @@ export async function geocodeQuery(query: string): Promise<GeocodeCandidate[]> {
  * Where a visitor's "city or ZIP" is, for the public store locator.
  *
  * Returns null when neither service knows the place. Throws only when neither
- * could be asked (both down, blocked or timed out), so the caller can tell
- * "we don't know that place" from "we couldn't look it up right now".
+ * could be asked (both down, blocked, timed out, or answering with an error),
+ * so the caller can tell "we don't know that place" from "we couldn't look it
+ * up right now".
  */
 export async function geocodeOrigin(query: string): Promise<GeocodeCandidate | null> {
   const trimmed = query.trim()
@@ -228,14 +239,14 @@ export async function geocodeOrigin(query: string): Promise<GeocodeCandidate | n
   let failures = 0
   let lastError: unknown = null
   try {
-    const hits = rank(await nominatimSearch(trimmed), trimmed)
+    const hits = rank(await nominatimSearch(trimmed, true), trimmed)
     if (hits[0]) return hits[0]
   } catch (err) {
     failures++
     lastError = err
   }
   try {
-    const census = await censusSearch(trimmed)
+    const census = await censusSearch(trimmed, true)
     if (census[0]) return census[0]
   } catch (err) {
     failures++

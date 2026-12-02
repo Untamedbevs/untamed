@@ -3,9 +3,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { resetWorld, world, jsonRequest } from './world.mjs'
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
+
+const root = path.resolve(import.meta.dirname, '..')
 
 const { postForm, formErrorMessage } = await import('@/lib/forms/post-form')
-const { originNotice } = await import('@/lib/retail/locations')
 const { resetLocalRateLimits } = await import('@/lib/security/rate-limit')
 const locations = await import('@/app/api/locations/route')
 const creators = await import('@/app/api/influencers/apply/route')
@@ -115,7 +118,6 @@ test('a place the lookup does not know still returns every store and says the pl
     assert.equal(body.locations.length, 2)
     assert.equal(calls.length, 2, 'both lookup services were asked')
   })
-  assert.match(originNotice('not_found', 'Fort Myres'), /couldn't find "Fort Myres"/)
 })
 
 test('when the lookup services are down the store list still loads (it used to fail outright)', async () => {
@@ -127,7 +129,6 @@ test('when the lookup services are down the store list still loads (it used to f
     assert.equal(body.originStatus, 'unavailable')
     assert.equal(body.locations.length, 2)
   }))
-  assert.match(originNotice('unavailable', 'Tampa'), /not working right now/)
 })
 
 test('one lookup service failing falls through to the other', async () => {
@@ -151,8 +152,6 @@ test('too many place searches from one visitor skip the lookup but still list th
     assert.equal(body.locations.length, 2)
   })
   assert.equal(calls.length, 0, 'no outside lookup once the limit is used up')
-  assert.equal(originNotice('found', 'Tampa'), null)
-  assert.equal(originNotice('none', ''), null)
 })
 
 // ---------------------------------------------------------------------------
@@ -195,12 +194,34 @@ test('a creator must attest 21+ for themselves and their audience', async () => 
   assert.equal((await apply({ ...APPLICATION, audienceIs21: false })).status, 400)
 })
 
-test('a request body that is not JSON gets a plain "Invalid request", not a parser message', async () => {
-  resetWorld({ tables: { contact_submissions: [], distributor_leads: [], influencer_leads: [] } })
+test('R9: a request body that is not JSON gets the form\'s own message from main, and is not reported as a crash', async () => {
+  const db = resetWorld({ tables: { contact_submissions: [], distributor_leads: [], influencer_leads: [] } })
+  const alerts = []
+  db.functions.ops_record_alert = (fake, args) => { alerts.push(args); return [{ alert_id: 'a', is_new: true }] }
   const raw = (url) => new Request(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: 'not json' })
-  for (const [route, url] of [[contact, 'https://site.test/api/contact'], [leads, 'https://site.test/api/distributor/lead'], [creators, 'https://site.test/api/influencers/apply']]) {
+  for (const [route, url, message] of [
+    [contact, 'https://site.test/api/contact', 'Failed to submit message'],
+    [leads, 'https://site.test/api/distributor/lead', 'Failed to submit inquiry'],
+    [creators, 'https://site.test/api/influencers/apply', 'Failed to submit application'],
+  ]) {
     const response = await route.POST(raw(url))
     assert.equal(response.status, 400, url)
-    assert.deepEqual(await response.json(), { error: 'Invalid request.' }, url)
+    assert.deepEqual(await response.json(), { error: message }, url)
   }
+  assert.deepEqual(alerts, [])
+})
+
+test('R9: the store locator adds no notice of its own above the list', () => {
+  const source = readFileSync(path.join(root, 'src/components/locations/StoreLocator.tsx'), 'utf8')
+  assert.doesNotMatch(source, /originNotice|setNotice|role="status"/)
+})
+
+test('R15: a lookup service that answers with an error is a failure, not "no such place"', async () => {
+  locatorSetup()
+  await quiet(() => withFetch(async (url) => (url.includes('nominatim') ? json({ error: 'rate limited' }, 429) : json({ error: 'down' }, 503)), async (calls) => {
+    const body = await (await locate('?near=Tampa')).json()
+    assert.equal(body.originStatus, 'unavailable', 'the customer is not told to try a different place')
+    assert.equal(body.locations.length, 2)
+    assert.equal(calls.length, 2)
+  }))
 })

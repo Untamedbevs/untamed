@@ -89,7 +89,7 @@ export async function POST(request: NextRequest) {
     // Each call hands out a signed URL that can put a file in the bucket.
     if (!(await takeRateLimit(RATE_LIMITS.uploadSlotsPerMember, member.authUserId))) {
       return NextResponse.json(
-        { error: 'Too many uploads in a short time. Please try again in an hour.' },
+        { error: 'Too many submissions. Please try again later.' },
         { status: 429 }
       )
     }

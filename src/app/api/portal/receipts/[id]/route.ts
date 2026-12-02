@@ -107,9 +107,10 @@ export async function DELETE(
       .select('id')
     if (deleteError) throw new Error(`could not delete the receipt: ${deleteError.message}`)
     if (!withdrawn || withdrawn.length === 0) {
+      // Reviewed while this request was on its way: the same answer as above.
       return NextResponse.json(
-        { error: 'This receipt has just been reviewed, so it can no longer be deleted. Contact support if needed.' },
-        { status: 409 }
+        { error: 'Cannot delete after review. Contact support if needed.' },
+        { status: 400 }
       )
     }
 

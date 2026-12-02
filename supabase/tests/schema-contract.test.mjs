@@ -37,7 +37,9 @@ if (PGlite) {
     ['reward_milestone_claims', 'value_cents, member_id, status, created_at', 'yearly cap'],
     ['loyalty_orders', constant('lib/loyalty/order-admin.ts', 'BASE_COLUMNS'), 'admin orders'],
     ['loyalty_orders', constant('lib/loyalty/order-admin.ts', 'FULFILLMENT_COLUMNS'), 'admin orders (00043)'],
-    ['loyalty_orders', 'id, accelpay_sale_id, cancelled_at, points_awarded, points_claimed, points_reversed_at', 'handleOrderCancelled'],
+    ['loyalty_orders', 'id, accelpay_sale_id, cancelled_at, points_awarded, points_claimed, points_hold_reason, points_reversed_at', 'handleOrderCancelled'],
+    ['loyalty_orders', constant('lib/loyalty/order-status.ts', 'ORDER_STATE_COLUMNS'), 'syncSaleStatus'],
+    ['loyalty_orders', 'id, accelpay_sale_id, status, cancelled_at, points_claimed, points_hold_reason, points_reversed_at', 'reconcile status sync'],
     ['loyalty_order_shipments', 'id, order_id, accelpay_shipment_id, status, cancelled, carrier, tracking_number, tracking_link, shipment_updated_at', 'admin orders'],
     ['staff', 'id, email, full_name, role, auth_user_id, is_active', 'resolveStaff and the middleware'],
   ]
@@ -45,6 +47,18 @@ if (PGlite) {
   test('every column list a route selects exists in the migrated schema', async () => {
     for (const [table, columns, where] of contracts) {
       await assert.doesNotReject(db.query(`SELECT ${columns} FROM ${table} LIMIT 0`), `${where}: ${table} (${columns})`)
+    }
+  })
+
+  test('R11: an uploaded file can back only one receipt, and only one post', async () => {
+    for (const table of ['loyalty_receipt_assets', 'ugc_submission_assets']) {
+      const unique = await db.query(
+        `SELECT 1 FROM pg_index i
+           JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY (i.indkey)
+          WHERE i.indrelid = $1::regclass AND i.indisunique AND i.indnatts = 1 AND a.attname = 's3_key'`,
+        [table]
+      )
+      assert.equal(unique.rows.length, 1, `${table}.s3_key is unique`)
     }
   })
 

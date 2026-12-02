@@ -6,7 +6,7 @@ import { createAdminClient } from '@/lib/supabase/admin'
 import { getS3Client, s3PublicUrl } from '@/lib/storage/s3'
 import { HeadObjectCommand } from '@aws-sdk/client-s3'
 import { isReceiptKey } from '@/lib/receipts/images'
-import { MAX_ASSETS_PER_RECEIPT, MAX_PACKS_PER_RECEIPT, MAX_QUANTITY_PER_ITEM } from '@/lib/receipts/limits'
+import { MAX_ASSETS_PER_RECEIPT, MAX_QUANTITY_PER_ITEM } from '@/lib/receipts/limits'
 import { CAPS } from '@/lib/rewards/program'
 import { takeRateLimit } from '@/lib/security/rate-limit'
 
@@ -19,8 +19,6 @@ const ALLOWED_DRINK_SLUGS = new Set([
   'lioness',
 ])
 
-/** More line items than there are drinks is never a real receipt. */
-const MAX_ITEM_LINES = 20
 const DAY_SECONDS = 24 * 60 * 60
 
 /**
@@ -195,9 +193,6 @@ export async function POST(request: NextRequest) {
     }
 
     // Normalize line items: drop blanks/zeros, dedupe by slug, validate.
-    if (Array.isArray(body.items) && body.items.length > MAX_ITEM_LINES) {
-      return NextResponse.json({ error: 'Too many line items.' }, { status: 400 })
-    }
     const itemsMap = new Map<string, number>()
     for (const raw of Array.isArray(body.items) ? body.items : []) {
       if (!raw || typeof raw.drinkSlug !== 'string') continue
@@ -217,20 +212,13 @@ export async function POST(request: NextRequest) {
       }
       itemsMap.set(slug, (itemsMap.get(slug) || 0) + qty)
     }
-    // The bounds are checked on the totals, after lines for the same drink
-    // are added together (repeating a line used to get around them).
-    let totalPacks = 0
+    // The bound is checked on each drink's total, after lines for the same
+    // drink are added together (repeating a line used to get around it).
+    // What staff can approve is bounded separately (MAX_POINTS_PER_RECEIPT).
     for (const [slug, qty] of itemsMap) {
       if (qty > MAX_QUANTITY_PER_ITEM) {
         return NextResponse.json({ error: `Quantity for ${slug} exceeds max (${MAX_QUANTITY_PER_ITEM}).` }, { status: 400 })
       }
-      totalPacks += qty
-    }
-    if (totalPacks > MAX_PACKS_PER_RECEIPT) {
-      return NextResponse.json(
-        { error: `One receipt can cover at most ${MAX_PACKS_PER_RECEIPT} 4-packs. For a larger purchase, contact us.` },
-        { status: 400 }
-      )
     }
     const claimedItems = Array.from(itemsMap.entries()).map(
       ([drinkSlug, quantity]) => ({ drinkSlug, quantity })
@@ -254,17 +242,21 @@ export async function POST(request: NextRequest) {
     }
     // Receipt photos live in the member's receipts folder, the only place the
     // private photo routes will read from. A file from elsewhere (a post, say)
-    // could not be shown to the staff reviewing it.
-    const keys = body.assets.map((a) => a.s3Key)
-    if (!keys.every((key) => isReceiptKey(key)) || new Set(keys).size !== keys.length) {
-      return NextResponse.json({ error: 'Upload the receipt photos again and resubmit.' }, { status: 400 })
+    // could not be shown to the staff reviewing it. (Messages here are the
+    // ones the site already used.)
+    if (!body.assets.every((a) => isReceiptKey(a.s3Key))) {
+      return NextResponse.json(
+        { error: 'One or more files do not belong to your account.' },
+        { status: 403 }
+      )
     }
+    // The same photo named twice is kept once.
+    const seenKeys = new Set<string>()
+    body.assets = body.assets.filter((a) => !seenKeys.has(a.s3Key) && !!seenKeys.add(a.s3Key))
+    const keys = body.assets.map((a) => a.s3Key)
     const missing = await missingUploads(keys)
     if (missing.length > 0) {
-      return NextResponse.json(
-        { error: 'One of the photos did not finish uploading. Add it again and resubmit.' },
-        { status: 400 }
-      )
+      return NextResponse.json({ error: 'Failed to save receipt images' }, { status: 400 })
     }
 
     // Program Rules: up to CAPS.RECEIPTS_PER_DAY receipts a day per member.
@@ -275,10 +267,8 @@ export async function POST(request: NextRequest) {
       member.loyaltyMember.id
     )
     if (!underDailyLimit) {
-      return NextResponse.json(
-        { error: `You can upload up to ${CAPS.RECEIPTS_PER_DAY} receipts a day. Please send the rest tomorrow.` },
-        { status: 429 }
-      )
+      // The site's existing wording; a message naming the daily limit is the client's to write.
+      return NextResponse.json({ error: 'Too many submissions. Please try again later.' }, { status: 429 })
     }
 
     const admin = createAdminClient()
