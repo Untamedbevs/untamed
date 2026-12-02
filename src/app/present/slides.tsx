@@ -309,14 +309,14 @@ function AskSlide({ deck }: { deck: LocationPitch }) {
 
 export function slidesFor(deck: LocationPitch): DeckSlide[] {
   return [
-    { id: 'cover', section: 'TheRoom', title: 'Cover', render: () => <CoverSlide deck={deck} /> },
-    { id: 'problem', section: 'TheRoom', title: 'The Problem', render: () => <ProblemSlide deck={deck} /> },
-    { id: 'product', section: 'TheProduct', title: 'The Product', render: () => <ProductSlide deck={deck} /> },
-    { id: 'lineup', section: 'TheProduct', title: 'The Lineup', render: () => <LineupSlide deck={deck} /> },
-    { id: 'why', section: 'TheProduct', title: 'Why This One', render: () => <WhySlide deck={deck} /> },
-    { id: 'win', section: 'TheWin', title: 'What Changes', render: () => <WinSlide deck={deck} /> },
-    { id: 'run', section: 'TheWin', title: 'How You Run It', render: () => <RunSlide deck={deck} /> },
-    { id: 'cases', section: 'TheAsk', title: 'Two Cases', render: () => <CasesSlide deck={deck} /> },
-    { id: 'ask', section: 'TheAsk', title: 'The Ask', render: () => <AskSlide deck={deck} /> },
+    { id: 'cover', section: 'TheRoom', title: 'Cover', content: <CoverSlide deck={deck} /> },
+    { id: 'problem', section: 'TheRoom', title: 'The Problem', content: <ProblemSlide deck={deck} /> },
+    { id: 'product', section: 'TheProduct', title: 'The Product', content: <ProductSlide deck={deck} /> },
+    { id: 'lineup', section: 'TheProduct', title: 'The Lineup', content: <LineupSlide deck={deck} /> },
+    { id: 'why', section: 'TheProduct', title: 'Why This One', content: <WhySlide deck={deck} /> },
+    { id: 'win', section: 'TheWin', title: 'What Changes', content: <WinSlide deck={deck} /> },
+    { id: 'run', section: 'TheWin', title: 'How You Run It', content: <RunSlide deck={deck} /> },
+    { id: 'cases', section: 'TheAsk', title: 'Two Cases', content: <CasesSlide deck={deck} /> },
+    { id: 'ask', section: 'TheAsk', title: 'The Ask', content: <AskSlide deck={deck} /> },
   ]
 }

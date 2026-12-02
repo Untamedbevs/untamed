@@ -1,6 +1,15 @@
 import { createServerClient } from '@supabase/ssr'
 import { NextResponse, type NextRequest } from 'next/server'
 import { VIEW_AS_COOKIE } from '@/lib/auth/view-as-cookie'
+import { decideAdminRoute } from '@/lib/auth/admin-access'
+import {
+  DECK_COOKIE,
+  DECK_COOKIE_MAX_AGE_SECONDS,
+  DECK_TOKEN_PARAM,
+  deckCookieValue,
+  isDeckPath,
+  matchDeckShareToken,
+} from '@/lib/auth/deck-access'
 
 export async function middleware(request: NextRequest) {
   // View As is read-only: while an admin views the portal as a member, refuse
@@ -14,6 +23,31 @@ export async function middleware(request: NextRequest) {
       )
     }
     return NextResponse.next()
+  }
+
+  const pathname = request.nextUrl.pathname
+
+  // A deck share link: check the token, remember it in an httpOnly cookie and
+  // send the visitor to the clean URL. The page itself decides who may see the
+  // deck (staff or a valid cookie; see lib/auth/deck-access.ts), so a wrong
+  // token simply lands on its 404.
+  if (isDeckPath(pathname) && request.nextUrl.searchParams.has(DECK_TOKEN_PARAM)) {
+    const token = await matchDeckShareToken(request.nextUrl.searchParams.get(DECK_TOKEN_PARAM))
+    const clean = request.nextUrl.clone()
+    clean.searchParams.delete(DECK_TOKEN_PARAM)
+    const response = NextResponse.redirect(clean, 303)
+    response.headers.set('Cache-Control', 'no-store')
+    response.headers.set('Referrer-Policy', 'no-referrer')
+    if (token) {
+      response.cookies.set(DECK_COOKIE, await deckCookieValue(token), {
+        httpOnly: true,
+        sameSite: 'lax',
+        secure: process.env.NODE_ENV === 'production',
+        path: '/',
+        maxAge: DECK_COOKIE_MAX_AGE_SECONDS,
+      })
+    }
+    return response
   }
 
   let supabaseResponse = NextResponse.next({ request })
@@ -43,43 +77,60 @@ export async function middleware(request: NextRequest) {
     data: { user },
   } = await supabase.auth.getUser()
 
-  const pathname = request.nextUrl.pathname
+  /** A redirect to `path` (query string kept) that also keeps any session cookies Supabase refreshed during this request. */
+  function redirectTo(path: string, edit?: (url: URL) => void) {
+    const url = request.nextUrl.clone()
+    url.pathname = path
+    edit?.(url)
+    const response = NextResponse.redirect(url)
+    supabaseResponse.cookies.getAll().forEach((cookie) => response.cookies.set(cookie))
+    return response
+  }
 
-  const isAdminRoute = pathname.startsWith('/admin')
-  const isAdminLoginRoute = pathname === '/admin/login'
+  const isAdminRoute = pathname === '/admin' || pathname.startsWith('/admin/')
 
   const isPortalRoute = pathname.startsWith('/portal')
   const isPortalPublicRoute =
     pathname === '/portal/login' || pathname.startsWith('/portal/auth')
 
-  if (isAdminRoute && !isAdminLoginRoute && !user) {
-    const url = request.nextUrl.clone()
-    url.pathname = '/admin/login'
-    return NextResponse.redirect(url)
-  }
+  if (isAdminRoute) {
+    // A session is not enough: customers have one too. Only an active row in
+    // `staff` opens the admin. RLS lets a user read their own staff row and
+    // nothing else, so this uses the visitor's own session; a failed lookup
+    // counts as "not staff".
+    let staff: { role: string; is_active: boolean | null } | null = null
+    if (user) {
+      const { data, error } = await supabase
+        .from('staff')
+        .select('role, is_active')
+        .eq('auth_user_id', user.id)
+        .maybeSingle()
+      if (error) console.error('[middleware] staff lookup failed; treating as not staff:', error.message)
+      staff = error ? null : data
+    }
 
-  if (isAdminLoginRoute && user) {
-    const url = request.nextUrl.clone()
-    url.pathname = '/admin'
-    return NextResponse.redirect(url)
+    const decision = decideAdminRoute({ pathname, signedIn: !!user, staff })
+    if (decision.action === 'redirect') return redirectTo(decision.to)
+    return supabaseResponse
   }
 
   if (isPortalRoute && !isPortalPublicRoute && !user) {
-    const url = request.nextUrl.clone()
-    url.pathname = '/portal/login'
-    url.searchParams.set('returnTo', pathname + request.nextUrl.search)
-    return NextResponse.redirect(url)
+    return redirectTo('/portal/login', (url) => url.searchParams.set('returnTo', pathname + request.nextUrl.search))
   }
 
   if (pathname === '/portal/login' && user) {
-    const url = request.nextUrl.clone()
-    url.pathname = '/portal'
-    return NextResponse.redirect(url)
+    return redirectTo('/portal')
   }
 
   return supabaseResponse
 }
 
 export const config = {
-  matcher: ['/admin/:path*', '/portal/:path*', '/api/portal/:path*'],
+  matcher: [
+    '/admin/:path*',
+    '/portal/:path*',
+    '/api/portal/:path*',
+    '/pitch/:path*',
+    '/briefing/:path*',
+  ],
 }

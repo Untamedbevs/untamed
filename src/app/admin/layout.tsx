@@ -54,6 +54,7 @@ import {
   Contact,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { canOpenAdminPath, isUnder } from '@/lib/auth/admin-access'
 import type { LucideIcon } from 'lucide-react'
 import './admin.css'
 
@@ -157,33 +158,19 @@ const ARCHIVE_ITEM: NavItem = {
   ],
 }
 
-const RESTRICTED_PATHS = ['/admin/loyalty', '/admin/ugc', '/admin/financial', '/admin/crm/contacts', '/admin/crm/outreach', '/admin/crm/email/settings']
-
-/** Admins and super admins only (not contractors). */
-const ADMIN_ONLY_PATHS = ['/admin/view-as', '/admin/rewards']
-
+/**
+ * The tabs a role sees. Which pages a role may open is decided in
+ * lib/auth/admin-access.ts, the same list the middleware enforces, so a tab is
+ * never shown for a page the role would be turned away from. A group whose own
+ * page is off limits is hidden with all its tabs.
+ */
 function getNavItems(role: string | undefined): NavItem[] {
-  let items = ALL_NAV_ITEMS
-  if (role !== 'admin' && role !== 'super_admin') {
-    items = items.filter((item) => !ADMIN_ONLY_PATHS.includes(item.href))
-  }
-  if (role === 'contractor_limited') {
-    const allowed = (href: string) => !RESTRICTED_PATHS.some((p) => href.startsWith(p))
-    items = items
-      .filter((item) => allowed(item.href))
-      .map((item) =>
-        item.children ? { ...item, children: item.children.filter((c) => allowed(c.href)) } : item
-      )
-  }
-  if (role === 'super_admin') {
-    items = [...items, ...SUPER_ADMIN_ITEMS]
-  }
-  return [...items, libraryItem(role), ARCHIVE_ITEM]
-}
-
-/** Whether a path is this href or a page under it (so /admin/crm/blast/123 is under /admin/crm/blast, but /admin/referral-hq is not under /admin/referrals). */
-function isUnder(pathname: string, href: string): boolean {
-  return pathname === href || pathname.startsWith(`${href}/`)
+  // Links that leave the admin (Referral HQ, Brand Kit) are open to all staff.
+  const allowed = (href: string) => !isUnder(href, '/admin') || canOpenAdminPath(role, href)
+  const items = ALL_NAV_ITEMS.filter((item) => allowed(item.href)).map((item) =>
+    item.children ? { ...item, children: item.children.filter((c) => allowed(c.href)) } : item
+  )
+  return [...items, ...SUPER_ADMIN_ITEMS.filter((item) => allowed(item.href)), libraryItem(role), ARCHIVE_ITEM]
 }
 
 /** A tab is current on its own page; a group is current on any of its pages, even ones outside its own path (Hunts, Library, Archive). */

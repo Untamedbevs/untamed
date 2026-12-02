@@ -10,7 +10,12 @@ export interface DeckSlide {
   id: string
   section: string
   title: string
-  render: () => ReactNode
+  /**
+   * The slide, already rendered. A confidential deck renders its slides in a
+   * server component and passes them in, so neither the slide code nor its
+   * data ships in the browser bundle; this shell only pages through them.
+   */
+  content: ReactNode
 }
 
 export function DeckShell({
@@ -159,7 +164,7 @@ export function DeckShell({
               transition={{ duration: 0.3, ease: 'easeOut' }}
               className="h-full w-full overflow-y-auto"
             >
-              {slide.render()}
+              {slide.content}
             </motion.div>
           </AnimatePresence>
         </div>
@@ -248,7 +253,7 @@ export function DeckShell({
       <div className="deck-print hidden print:block">
         {slides.map((s) => (
           <div key={s.id} className="deck-print-slide relative overflow-hidden bg-untamed-black">
-            {s.render()}
+            {s.content}
           </div>
         ))}
       </div>

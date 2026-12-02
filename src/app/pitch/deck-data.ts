@@ -1,7 +1,13 @@
+import 'server-only'
+
 /**
  * Investor deck data — sourced from the Untamed financial sensitivity model
  * and five-year base-case projections. All figures are management projections
  * for investor discussion; illustrative and subject to validation.
+ *
+ * Confidential, and server-only: the deck is rendered on the server for staff
+ * or holders of a share link (see lib/auth/require-deck-access.ts), so these
+ * figures never ship in the public JavaScript bundle.
  */
 
 export const DISCLAIMER =

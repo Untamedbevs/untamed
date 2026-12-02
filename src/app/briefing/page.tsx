@@ -1,5 +1,7 @@
 import type { Metadata } from 'next'
-import { BriefingDeck } from './BriefingDeck'
+import { DeckShell } from '@/components/deck/DeckShell'
+import { requireDeckAccess } from '@/lib/auth/require-deck-access'
+import { SLIDES } from './slides'
 
 export const metadata: Metadata = {
   title: 'Owner Briefing | Untamed Beverages',
@@ -10,6 +12,15 @@ export const metadata: Metadata = {
   },
 }
 
-export default function BriefingPage() {
-  return <BriefingDeck />
+// Confidential: checked and rendered per request, never prerendered or cached.
+export const dynamic = 'force-dynamic'
+
+export default async function BriefingPage() {
+  await requireDeckAccess()
+  return (
+    <DeckShell
+      slides={SLIDES.map(({ id, section, title, render }) => ({ id, section, title, content: render() }))}
+      chromeLabel="Owner Briefing"
+    />
+  )
 }

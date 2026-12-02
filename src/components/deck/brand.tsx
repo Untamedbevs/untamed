@@ -1,5 +1,3 @@
-'use client'
-
 import Image from 'next/image'
 import type { ReactNode } from 'react'
 import { drinks, type Drink } from '@/lib/drinks'

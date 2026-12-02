@@ -1,7 +1,13 @@
+import 'server-only'
+
 /**
  * Owner briefing — retail lead throughput model.
  * All figures are management projections for internal discussion.
  * Conservative / base / upside are labeled as such throughout the deck.
+ *
+ * Confidential, and server-only: the deck is rendered on the server for staff
+ * or holders of a share link (see lib/auth/require-deck-access.ts), so these
+ * figures never ship in the public JavaScript bundle.
  */
 
 export const DISCLAIMER =

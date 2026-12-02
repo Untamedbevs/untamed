@@ -1,5 +1,7 @@
 import type { Metadata } from 'next'
-import { PitchDeck } from './PitchDeck'
+import { DeckShell } from '@/components/deck/DeckShell'
+import { requireDeckAccess } from '@/lib/auth/require-deck-access'
+import { SLIDES } from './slides'
 
 export const metadata: Metadata = {
   title: 'Investor Presentation | Untamed Beverages',
@@ -11,6 +13,15 @@ export const metadata: Metadata = {
   },
 }
 
-export default function PitchPage() {
-  return <PitchDeck />
+// Confidential: checked and rendered per request, never prerendered or cached.
+export const dynamic = 'force-dynamic'
+
+export default async function PitchPage() {
+  await requireDeckAccess()
+  return (
+    <DeckShell
+      slides={SLIDES.map(({ id, section, title, render }) => ({ id, section, title, content: render() }))}
+      chromeLabel="Investor Presentation"
+    />
+  )
 }

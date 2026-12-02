@@ -1,8 +1,0 @@
-'use client'
-
-import { DeckShell } from '@/components/deck/DeckShell'
-import { SLIDES } from './slides'
-
-export function PitchDeck() {
-  return <DeckShell slides={SLIDES} chromeLabel="Investor Presentation" />
-}

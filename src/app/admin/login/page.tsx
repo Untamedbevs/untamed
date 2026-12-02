@@ -29,6 +29,20 @@ export default function AdminLoginPage() {
       return
     }
 
+    // A customer's portal account signs in here too, but only staff may enter.
+    // (The middleware enforces this; checking here gives a clear message
+    // instead of a silent trip to the portal.)
+    const { data: { user } } = await supabase.auth.getUser()
+    const { data: staff } = user
+      ? await supabase.from('staff').select('is_active').eq('auth_user_id', user.id).maybeSingle()
+      : { data: null }
+    if (!staff || staff.is_active !== true) {
+      await supabase.auth.signOut()
+      setError('This account does not have admin access.')
+      setLoading(false)
+      return
+    }
+
     router.push('/admin')
     router.refresh()
   }

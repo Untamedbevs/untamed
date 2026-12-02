@@ -1,6 +1,5 @@
-'use client'
-
 import Link from 'next/link'
+import { requireStaffPage } from '@/lib/auth/require-staff-page'
 import {
   ArrowRight,
   BarChart3,
@@ -161,7 +160,15 @@ const PUBLIC_PAGES: { href: string; title: string; body: string }[] = [
   { href: '/present/off-premise', title: '/present/off-premise', body: 'Pitch for liquor store owners.' },
 ]
 
-export default function OwnerGuidePage() {
+export const dynamic = 'force-dynamic'
+
+/**
+ * The owner guide is internal, so it is rendered on the server for signed-in
+ * staff only: its text never ships in the public JavaScript bundle.
+ */
+export default async function OwnerGuidePage() {
+  await requireStaffPage('/admin/owners')
+
   return (
     <div className="mx-auto max-w-5xl space-y-12 pb-20">
       <header>

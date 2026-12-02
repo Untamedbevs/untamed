@@ -1,5 +1,3 @@
-'use client'
-
 /**
  * Lightweight branded SVG charts for the investor deck.
  * No chart library — everything is hand-drawn SVG scaled via viewBox.

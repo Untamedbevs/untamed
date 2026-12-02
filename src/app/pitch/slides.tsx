@@ -1,4 +1,4 @@
-'use client'
+import 'server-only'
 
 import Image from 'next/image'
 import type { ReactNode } from 'react'
