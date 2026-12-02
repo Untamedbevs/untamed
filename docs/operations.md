@@ -43,7 +43,8 @@ None of these block a deploy. Each one makes something stricter or quieter.
   whose time has come, so a call just before the scheduled time finds the
   previous slot used and does nothing, and Vercel's scheduled call still runs
   the job on time. A failed or cut-off run may be retried in its slot, at most
-  3 runs per slot. If the guard cannot be asked, the call gets 503 and nothing
+  3 runs per slot. While a run of a job is still going (from any slot, or
+  started another way), no other run of that job starts. If the guard cannot be asked, the call gets 503 and nothing
   runs. A caller learns only whether the job ran.
 * **AccelPay deliveries (`ACCELPAY_WEBHOOK_SECRET` unset).** Every delivery is
   stored, under the source `untamed-orders:unverified` or

@@ -23,7 +23,9 @@
 --
 -- A slot whose run failed, or was cut off (no result after
 -- p_running_grace_seconds), may be tried again, up to p_max_attempts runs in
--- that slot. A run still in progress blocks the slot.
+-- that slot. A run of the job still in progress, from any slot or started any
+-- other way (with the secret, or by "Run now"), blocks a new claim: two runs
+-- of one job never overlap (the email sender, for one, must not).
 --
 -- When CRON_SECRET is set, or a super admin uses "Run now", the app does not
 -- use this at all: those runs have no slot.
@@ -84,10 +86,11 @@ BEGIN
     RETURN NULL;
   END IF;
 
-  -- This slot's run is still going.
+  -- A run of this job is still going (this slot's, an earlier one's, or one
+  -- with no slot): never two at once.
   IF EXISTS (
     SELECT 1 FROM cron_runs
-     WHERE job = p_job AND slot_start = v_slot AND ok IS NULL
+     WHERE job = p_job AND ok IS NULL
        AND started_at > now() - make_interval(secs => GREATEST(p_running_grace_seconds, 1))
   ) THEN
     RETURN NULL;

@@ -36,6 +36,9 @@ function installClaim(db) {
     const now = db.clock
     const slot = new Date((Math.floor((now / 1000 - p_offset_seconds) / p_period_seconds) * p_period_seconds + p_offset_seconds) * 1000).toISOString()
     const inSlot = fake.rows('cron_runs').filter((r) => r.job === p_job && r.slot_start === slot)
+    // Any run of the job still going, from any slot: never two at once.
+    const running = (r) => r.job === p_job && r.ok == null && now - Date.parse(r.started_at) < p_running_grace_seconds * 1000
+    if (fake.rows('cron_runs').some(running)) return null
     if (inSlot.some((r) => r.ok === true)) return null
     if (inSlot.some((r) => r.ok == null && now - Date.parse(r.started_at) < p_running_grace_seconds * 1000)) return null
     if (inSlot.length >= p_max_attempts) return null
@@ -96,6 +99,23 @@ test('the every-minute sender runs once a minute however often it is called', ()
   for (const second of ['00:30', '00:31', '00:59']) await callAt(db, 'messaging/process-scheduled', `2026-12-01T10:${second}Z`, job)
   assert.equal(runs, 1)
   await callAt(db, 'messaging/process-scheduled', '2026-12-01T10:01:00Z', job)
+  assert.equal(runs, 2)
+}))
+
+test('final check 1: a run still going blocks the next slot\'s call, so two runs of a job never overlap', () => open(async () => {
+  const db = setup()
+  let release
+  let runs = 0
+  const first = callAt(db, 'messaging/process-scheduled', '2026-12-01T10:00:50Z', async () => {
+    runs++
+    await new Promise((resolve) => { release = resolve })
+    return {}
+  })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(await callAt(db, 'messaging/process-scheduled', '2026-12-01T10:01:05Z', async () => { runs++; return {} }), false, 'the 10:01 slot waits while the 10:00 run is still sending')
+  release()
+  assert.equal(await first, true)
+  assert.equal(await callAt(db, 'messaging/process-scheduled', '2026-12-01T10:02:00Z', async () => { runs++; return {} }), true)
   assert.equal(runs, 2)
 }))
 

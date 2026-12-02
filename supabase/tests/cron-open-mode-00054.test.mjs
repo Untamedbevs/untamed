@@ -52,6 +52,18 @@ if (PGlite) {
     assert.ok(await claim('job/d', 900, 0, 3, 90), 'cut off: retried')
   })
 
+  test('final check 1: a run of the job still going, from any slot or started another way, blocks a new claim', async () => {
+    await seed('job/h', { shift: -1, ok: null, secondsAgo: 20 })
+    assert.equal(await claim('job/h', 900), null, 'the previous slot\'s run is still going: no second run alongside it')
+    await db.query(`UPDATE cron_runs SET ok = true WHERE job = 'job/h'`)
+    assert.ok(await claim('job/h', 900), 'once it has finished, the new slot is claimed')
+
+    await db.query(`INSERT INTO cron_runs (job, started_at) VALUES ('job/i', now() - interval '10 seconds')`)
+    assert.equal(await claim('job/i', 900), null, 'a run with no slot (secret set, or Run now) counts too')
+    await db.query(`UPDATE cron_runs SET started_at = now() - interval '91 seconds' WHERE job = 'job/i'`)
+    assert.ok(await claim('job/i', 900, 0, 3, 90), 'a run cut off long ago no longer blocks')
+  })
+
   test('daily slots start at the scheduled time of day (UTC), not at midnight', async () => {
     const id = await claim('job/daily', 86400, 14 * 3600)
     const row = await one(`SELECT extract(hour FROM slot_start AT TIME ZONE 'UTC')::int AS h, extract(minute FROM slot_start AT TIME ZONE 'UTC')::int AS m, slot_start <= now() AS past FROM cron_runs WHERE id = $1`, [id])
