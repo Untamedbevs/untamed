@@ -48,11 +48,14 @@ export async function POST(
   )
 
   const jobIds = results.flatMap((r) => (r.jobId ? [r.jobId] : []))
+  // A video that is already being processed, or already done, is not a
+  // failure and is not started again (each job is billed).
+  const alreadyStarted = results.filter((r) => !r.ok && r.reason === 'already_started').length
   const failures = results
     .map((r, i) =>
-      r.ok ? null : { assetId: assets[i].id, reason: r.reason }
+      r.ok || r.reason === 'already_started' ? null : { assetId: assets[i].id, reason: r.reason }
     )
     .filter(Boolean)
 
-  return NextResponse.json({ ok: failures.length === 0, jobIds, failures })
+  return NextResponse.json({ ok: failures.length === 0, jobIds, alreadyStarted, failures })
 }

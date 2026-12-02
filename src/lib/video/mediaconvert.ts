@@ -212,6 +212,75 @@ async function rejectUntranscodableSource(
 }
 
 /**
+ * Starting a job is claimed in the database first.
+ *
+ * Three things can decide to start a video's job: the upload, the every-few-
+ * minutes job and a staff "retry" click. Each used to call MediaConvert on its
+ * own, so the same video could be transcoded two or three times (each one is
+ * billed), and a retry click re-ran videos that were already done.
+ *
+ * The claim is one conditional update: the row moves to 'processing' and its
+ * job id is set to a marker (`claim:<time>`) only if it was waiting
+ * ('uploaded' or 'failed'), or if an earlier claim never got as far as a real
+ * job id and is older than CLAIM_STALE_MS (that starter died). Whoever's
+ * update changes the row starts the job; everyone else stands down. The marker
+ * is replaced by the real job id, or removed again if MediaConvert refuses.
+ */
+const CLAIM_PREFIX = 'claim:'
+const CLAIM_STALE_MS = 15 * 60 * 1000
+
+export function isJobClaimMarker(jobId: string | null | undefined): boolean {
+  return typeof jobId === 'string' && jobId.startsWith(CLAIM_PREFIX)
+}
+
+/** A claim marker old enough that its starter is assumed dead. */
+export function isStaleJobClaim(jobId: string | null | undefined, now = Date.now()): boolean {
+  if (!isJobClaimMarker(jobId)) return false
+  const at = Date.parse((jobId as string).slice(CLAIM_PREFIX.length))
+  return Number.isFinite(at) && now - at > CLAIM_STALE_MS
+}
+
+/** Returns the marker when this caller now owns starting the job, or null. */
+export async function claimJobStart(assetId: string): Promise<string | null> {
+  const admin = createAdminClient()
+  const now = new Date()
+  const marker = `${CLAIM_PREFIX}${now.toISOString()}`
+
+  const waiting = await admin
+    .from('ugc_submission_assets')
+    .update({ processing_status: 'processing', mediaconvert_job_id: marker })
+    .eq('id', assetId)
+    .in('processing_status', ['uploaded', 'failed'])
+    .select('id')
+  if (waiting.error) throw new Error(`could not claim the video: ${waiting.error.message}`)
+  if (waiting.data && waiting.data.length > 0) return marker
+
+  // An abandoned claim: still a marker, and older than the cutoff. ISO times
+  // sort as text, so "older" is a plain string comparison.
+  const cutoff = `${CLAIM_PREFIX}${new Date(now.getTime() - CLAIM_STALE_MS).toISOString()}`
+  const abandoned = await admin
+    .from('ugc_submission_assets')
+    .update({ processing_status: 'processing', mediaconvert_job_id: marker })
+    .eq('id', assetId)
+    .eq('processing_status', 'processing')
+    .gte('mediaconvert_job_id', CLAIM_PREFIX)
+    .lt('mediaconvert_job_id', cutoff)
+    .select('id')
+  if (abandoned.error) throw new Error(`could not claim the video: ${abandoned.error.message}`)
+  return abandoned.data && abandoned.data.length > 0 ? marker : null
+}
+
+/** Give the video back (MediaConvert refused the job), if the claim is still ours. */
+export async function releaseJobClaim(assetId: string, marker: string): Promise<void> {
+  const { error } = await createAdminClient()
+    .from('ugc_submission_assets')
+    .update({ processing_status: 'uploaded', mediaconvert_job_id: null })
+    .eq('id', assetId)
+    .eq('mediaconvert_job_id', marker)
+  if (error) console.error('[mediaconvert] could not release the claim on', assetId, error.message)
+}
+
+/**
  * Submit a MediaConvert job for the given asset and update the row with the
  * resulting job id and processing_status. Designed to be fire-and-forget from
  * the submission POST -- failures are logged but don't break the response.
@@ -257,11 +326,24 @@ export async function triggerMediaConvertForAsset(
     return { ok: false, reason: 'invalid_s3_key' }
   }
 
+  // Only the caller whose claim changes the row goes on to start a job.
+  let marker: string | null
+  try {
+    marker = await claimJobStart(input.assetId)
+  } catch (err) {
+    console.error('[mediaconvert] claim failed', err instanceof Error ? err.message : err)
+    return { ok: false, reason: 'claim_failed' }
+  }
+  if (!marker) return { ok: false, reason: 'already_started' }
+
   try {
     const result = await mc.send(
       new CreateJobCommand({
         Role: roleArn,
         Settings: settings,
+        // If the SDK retries this one request (a dropped response), AWS
+        // returns the job it already made instead of making another.
+        ClientRequestToken: `ugc-${input.assetId}-${Math.floor(Date.parse(marker.slice(CLAIM_PREFIX.length)) / 1000)}`,
         UserMetadata: {
           asset_id: input.assetId,
           source_key: input.s3Key,
@@ -271,27 +353,24 @@ export async function triggerMediaConvertForAsset(
 
     const jobId = result.Job?.Id
     if (!jobId) {
+      await releaseJobClaim(input.assetId, marker)
       return { ok: false, reason: 'no_job_id_returned' }
     }
 
-    // Best-effort DB write -- if this fails we still return ok because the
-    // job is already submitted. The retry-processing endpoint can recover.
-    try {
-      const admin = createAdminClient()
-      await admin
-        .from('ugc_submission_assets')
-        .update({
-          mediaconvert_job_id: jobId,
-          processing_status: 'processing',
-        })
-        .eq('id', input.assetId)
-    } catch (err) {
-      console.error('[mediaconvert] DB update failed after job submit', err)
-    }
+    // The job is running whatever happens to this write. If it is lost, the
+    // row keeps its marker: the every-few-minutes job still finds the finished
+    // files by name, and nothing starts a second job while the marker is fresh.
+    const saved = await createAdminClient()
+      .from('ugc_submission_assets')
+      .update({ mediaconvert_job_id: jobId, processing_status: 'processing' })
+      .eq('id', input.assetId)
+      .eq('mediaconvert_job_id', marker)
+    if (saved.error) console.error('[mediaconvert] job id not saved for', input.assetId, saved.error.message)
 
     return { ok: true, jobId }
   } catch (err) {
-    console.error('[mediaconvert] CreateJob failed', err)
+    console.error('[mediaconvert] CreateJob failed', err instanceof Error ? err.message : err)
+    await releaseJobClaim(input.assetId, marker)
     return {
       ok: false,
       reason: err instanceof Error ? err.message : 'create_job_failed',
@@ -441,8 +520,9 @@ export async function reconcileVideoAsset(asset: {
     return { assetId: asset.id, status: 'ready' }
   }
 
-  // No outputs yet -- if the job explicitly errored, mark failed.
-  if (asset.mediaconvert_job_id) {
+  // No outputs yet -- if the job explicitly errored, mark failed. (A claim
+  // marker is not a job: there is nothing to ask MediaConvert about yet.)
+  if (asset.mediaconvert_job_id && !isJobClaimMarker(asset.mediaconvert_job_id)) {
     const state = await getJobState(asset.mediaconvert_job_id)
     if (state === 'error') {
       await admin
@@ -551,7 +631,9 @@ export async function reconcileStuckVideoAssets(
     // An 'uploaded' asset never got a job (e.g. trigger failed) -- try to
     // (re)submit it before reconciling. reconcile still works because outputs
     // may already exist from a prior manual run.
-    if (asset.processing_status === 'uploaded' && !asset.mediaconvert_job_id) {
+    // So did a row whose claim was abandoned before a job existed.
+    const abandonedClaim = asset.processing_status === 'processing' && isStaleJobClaim(asset.mediaconvert_job_id)
+    if ((asset.processing_status === 'uploaded' && !asset.mediaconvert_job_id) || abandonedClaim) {
       await triggerMediaConvertForAsset({
         assetId: asset.id,
         s3Key: asset.s3_key,
