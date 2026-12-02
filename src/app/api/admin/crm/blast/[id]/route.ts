@@ -2,7 +2,7 @@ export const dynamic = 'force-dynamic'
 
 import { NextRequest, NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/admin'
-import { resolveMemberDataStaff } from '@/lib/auth/resolve-staff'
+import { canDraftMarketing, resolveMemberDataStaff } from '@/lib/auth/resolve-staff'
 
 const RECIPIENT_PAGE_SIZE = 100
 
@@ -113,6 +113,8 @@ export async function POST(
 ) {
   const staff = await resolveMemberDataStaff()
   if (!staff) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  // Stopping a send is always safe, so anyone who works on campaigns may do it.
+  if (!canDraftMarketing(staff.role)) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
   const { id: campaignId } = await params
   const { action } = (await request.json().catch(() => ({}))) as { action?: string }

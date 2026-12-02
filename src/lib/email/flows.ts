@@ -26,7 +26,7 @@ import { sanitizeBlocks, type EmailBlock, type MergeVars } from '@/lib/email/blo
 import { renderForRecipient } from '@/lib/email/compose'
 import { getEmailLists, getMarketingRecipients } from '@/lib/messaging/consent'
 import { isSuppressed } from '@/lib/messaging/suppressions'
-import { sendAndLogEmail } from '@/lib/messaging/email-log'
+import { EmailLogError, sendAndLogEmail } from '@/lib/messaging/email-log'
 import { reasonForList } from '@/lib/messaging/marketing-email'
 import { dayKey, raiseAlert } from '@/lib/email/alerts'
 
@@ -333,23 +333,31 @@ async function processEnrollment(
   })
 
   const senderEmail = getSenderById(flow.sender_id).email
-  await sendAndLogEmail({
-    to: email,
-    subject: rendered.subject,
-    html: rendered.html,
-    text: rendered.text,
-    from: senderEmail,
-    replyTo: senderEmail,
-    headers: rendered.headers,
-    stream: flow.stream,
-    tags: { flow: flow.slug },
-    templateSlug: `flow:${flow.slug}`,
-    flowSlug: flow.slug,
-    flowStepId: step.id,
-    flowEnrollmentId: e.id,
-    contactId: contact?.id,
-    loyaltyMemberId: memberId || undefined,
-  })
+  try {
+    await sendAndLogEmail({
+      to: email,
+      subject: rendered.subject,
+      html: rendered.html,
+      text: rendered.text,
+      from: senderEmail,
+      replyTo: senderEmail,
+      headers: rendered.headers,
+      stream: flow.stream,
+      tags: { flow: flow.slug },
+      templateSlug: `flow:${flow.slug}`,
+      flowSlug: flow.slug,
+      flowStepId: step.id,
+      flowEnrollmentId: e.id,
+      contactId: contact?.id,
+      loyaltyMemberId: memberId || undefined,
+    })
+  } catch (err) {
+    // Sent, but the log row could not be written. The person has the email,
+    // so the enrollment moves on; leaving it here would send the step again
+    // on the next run.
+    if (!(err instanceof EmailLogError)) throw err
+    console.error(`[flows] ${flow.slug}: step sent but not logged (message ${err.messageId})`)
+  }
 
   const following = nextActiveStep(steps, step.step_order)
   if (following) {

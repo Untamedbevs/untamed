@@ -25,6 +25,7 @@ register('../docs/statecharts/replay/loader.mjs', import.meta.url, {
       [path.join(src, 'lib/supabase/server.ts')]: fake('supabase-server.mjs'),
       [path.join(src, 'lib/email/transport.ts')]: fake('email-transport.mjs'),
       [path.join(src, 'lib/tracking/meta-capi.ts')]: fake('meta-capi.mjs'),
+      [path.join(src, 'lib/email/sns-verify.ts')]: fake('sns-verify.mjs'),
     },
     specifiers: {
       'next/headers': fake('next-headers.mjs'),

@@ -187,17 +187,30 @@ export function buildConfirmUrl(
   return `${origin}/email/confirm?t=${encodeURIComponent(token)}`
 }
 
+/** How long a preferences link works. A new one is one click away on the page. */
+const MANAGE_TOKEN_TTL_SECONDS = 30 * 24 * 60 * 60
+
 /**
  * Preference-center token: identifies the recipient on /email/preferences.
- * Signed over a 'manage:' prefix; like unsubscribe links, it doesn't expire.
+ * Signed over a 'manage:' prefix.
+ *
+ * Unlike an unsubscribe link (which must keep working, and can only ever
+ * remove someone), this one can add subscriptions and change a birthday, so
+ * it expires after 30 days. Tokens made before expiry existed carry no
+ * expiry date and are no longer accepted; the page offers a fresh link.
  */
 export function signManageToken(email: string): string {
-  return sign({ e: email.toLowerCase().trim(), v: 1 }, 'manage:')
+  return sign(
+    { e: email.toLowerCase().trim(), x: Math.floor(Date.now() / 1000) + MANAGE_TOKEN_TTL_SECONDS, v: 2 },
+    'manage:'
+  )
 }
 
 export function verifyManageToken(token: string): { e: string } | null {
   const parsed = verify(token, 'manage:')
-  return parsed ? { e: String(parsed.e) } : null
+  if (!parsed || typeof parsed.x !== 'number') return null
+  if (parsed.x < Math.floor(Date.now() / 1000)) return null
+  return { e: String(parsed.e) }
 }
 
 export function buildPreferencesUrl(email: string, siteOrigin?: string): string {

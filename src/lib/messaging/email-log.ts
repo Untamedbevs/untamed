@@ -6,6 +6,10 @@
  *
  * Throws if the send fails. Throws if DB insert fails after retries so
  * the caller always knows about both failure modes.
+ *
+ * The stored copy has the tokens taken out of its links (redact.ts): the log
+ * shows what was sent, but nobody reading it can use a recipient's
+ * unsubscribe, preferences, confirmation or sign-in link.
  */
 
 import { createAdminClient } from '@/lib/supabase/admin'
@@ -17,6 +21,7 @@ import {
   type EmailAlias,
   type EmailAttachment,
 } from '@/lib/email/transport'
+import { redactLinkTokens } from '@/lib/messaging/redact'
 
 /** The email went out but its log row couldn't be written. */
 export class EmailLogError extends Error {
@@ -120,8 +125,8 @@ export async function sendAndLogEmail(params: LoggedEmailParams): Promise<string
     from_email: emailParams.from,
     to_email: toEmail,
     subject: emailParams.subject,
-    body_html: emailParams.html,
-    body_text: emailParams.text || '',
+    body_html: redactLinkTokens(emailParams.html),
+    body_text: redactLinkTokens(emailParams.text),
     direction: 'outbound' as const,
     status: 'sent',
     stream: emailParams.stream,

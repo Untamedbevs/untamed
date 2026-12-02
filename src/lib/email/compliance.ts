@@ -25,6 +25,14 @@ export function getPostalAddress(): string {
   return FALLBACK_POSTAL_ADDRESS
 }
 
+/** True when EMAIL_POSTAL_ADDRESS holds a real address (not the city-and-ZIP fallback). */
+export function hasConfiguredPostalAddress(): boolean {
+  return Boolean(process.env.EMAIL_POSTAL_ADDRESS?.trim())
+}
+
+export const POSTAL_ADDRESS_REQUIRED =
+  'EMAIL_POSTAL_ADDRESS is not set, and EMAIL_REQUIRE_POSTAL_ADDRESS is on. Blasts are on hold until a full street address or registered PO box is added in Vercel.'
+
 export function getPrivacyUrl(siteOrigin?: string): string {
   const origin = (
     siteOrigin ||

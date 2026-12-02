@@ -15,6 +15,13 @@
  *      backoff, permanent (5xx) failures are marked failed.
  *   5. Rolls campaign counters/status forward.
  *
+ * What it will not do:
+ *   - send a row whose campaign is still being queued (draft), awaiting
+ *     approval or paused; those rows wait untouched;
+ *   - send when it cannot check the suppression list or whether this person
+ *     already got this campaign (a failed lookup used to count as "no");
+ *   - resend an email that went out but could not be logged.
+ *
  * Requires `CRON_SECRET` (Bearer); refuses every request when it is unset.
  */
 
@@ -24,18 +31,32 @@ export const maxDuration = 60
 import { NextRequest, NextResponse } from 'next/server'
 import { runCron } from '@/lib/ops/cron'
 import { createAdminClient } from '@/lib/supabase/admin'
-import { sendAndLogEmail } from '@/lib/messaging/email-log'
+import { EmailLogError, sendAndLogEmail } from '@/lib/messaging/email-log'
 import { getSenderById, DEFAULT_CRM_SENDER } from '@/lib/crm/senders'
 import { buildListUnsubscribeHeaders, buildUnsubscribeUrl } from '@/lib/messaging/unsubscribe'
 import { renderEmailHtml, renderEmailText, type EmailLayout } from '@/lib/email/render'
 import { suppressionKeys } from '@/lib/messaging/suppressions'
-import { getPostalAddress, getPrivacyUrl, POSTAL_ADDRESS_MISSING } from '@/lib/email/compliance'
+import {
+  getPostalAddress,
+  getPrivacyUrl,
+  hasConfiguredPostalAddress,
+  POSTAL_ADDRESS_MISSING,
+  POSTAL_ADDRESS_REQUIRED,
+} from '@/lib/email/compliance'
+import { settings } from '@/lib/settings'
+import { raiseOpsAlert } from '@/lib/ops/alerts'
 
 const CONCURRENCY = 5
 const TIME_BUDGET_MS = 45_000
 const STUCK_THRESHOLD_MS = 5 * 60 * 1000
 const MAX_ATTEMPTS = 3
 const RETRY_BACKOFF_MS = [2 * 60_000, 10 * 60_000, 30 * 60_000]
+/** Campaign states whose rows must wait: still being queued, awaiting approval, or paused. */
+const HOLD_STATUSES = ['draft', 'pending_approval', 'paused']
+/** A draft this old never finished queueing (the request that was building it died). */
+const STALE_QUEUEING_MS = 30 * 60 * 1000
+/** A lookup the send depends on failed; the row is retried, never sent blind. */
+class LookupFailed extends Error {}
 
 function dailyLimit(): number {
   const n = parseInt(process.env.EMAIL_DAILY_LIMIT || '', 10)
@@ -86,6 +107,10 @@ export async function GET(request: NextRequest) {
 async function run(): Promise<NextResponse> {
 
   // CAN-SPAM: no postal address, no marketing. Rows stay pending until it's set.
+  if (settings.requirePostalAddress() && !hasConfiguredPostalAddress()) {
+    console.warn(`[process-scheduled] ${POSTAL_ADDRESS_REQUIRED}`)
+    return NextResponse.json({ sent: 0, held: true, reason: POSTAL_ADDRESS_REQUIRED })
+  }
   const postalAddress = getPostalAddress()
   if (!postalAddress) {
     console.warn(`[process-scheduled] ${POSTAL_ADDRESS_MISSING}`)
@@ -102,20 +127,30 @@ async function run(): Promise<NextResponse> {
 
   // 1. Release stuck rows
   const stuckCutoff = new Date(Date.now() - STUCK_THRESHOLD_MS).toISOString()
-  await admin
+  const released = await admin
     .from('scheduled_messages')
     .update({ status: 'pending', updated_at: new Date().toISOString() })
     .eq('status', 'processing')
     .lt('updated_at', stuckCutoff)
+  if (released.error) console.error('[process-scheduled] could not release stuck rows:', released.error.message)
 
-  // 2. Rolling 24h budget
-  const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString()
-  const { count: sentLast24h } = await admin
-    .from('email_messages')
-    .select('id', { count: 'exact', head: true })
-    .eq('direction', 'outbound')
-    .gte('sent_at', since)
-  let budget = Math.max(0, dailyLimit() - transactionalReserve() - (sentLast24h || 0))
+  await cancelStaleQueueing(admin)
+
+  // 2. Rolling 24h budget. Counted again before every batch, so two runs
+  // that overlap share one allowance instead of each spending a full one.
+  // A failed count sends nothing: guessing zero would ignore the cap.
+  async function remainingBudget(): Promise<number> {
+    const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString()
+    const { count, error } = await admin
+      .from('email_messages')
+      .select('id', { count: 'exact', head: true })
+      .eq('direction', 'outbound')
+      .gte('sent_at', since)
+    if (error) throw new Error(`could not count recent sends: ${error.message}`)
+    return Math.max(0, dailyLimit() - transactionalReserve() - (count || 0))
+  }
+  let budget = 0
+  const stream = settings.blastStream()
 
   const campaignCache = new Map<string, CampaignInfo>()
   const touchedCampaigns = new Set<string>()
@@ -154,6 +189,17 @@ async function run(): Promise<NextResponse> {
 
     if (!msg.recipient_email) throw Object.assign(new Error('No recipient email'), { responseCode: 550 })
 
+    // Still being queued, awaiting approval or paused: put the row back as it
+    // was. (The claim function skips these since migration 00047; this covers
+    // a deploy that reaches the server before the migration does.)
+    if (campaign && HOLD_STATUSES.includes(campaign.status)) {
+      await admin
+        .from('scheduled_messages')
+        .update({ status: 'pending', attempts: Math.max(0, msg.attempts - 1), updated_at: new Date().toISOString() })
+        .eq('id', msg.id)
+      return 'skipped'
+    }
+
     if (campaign?.status === 'cancelled') {
       await admin
         .from('scheduled_messages')
@@ -164,11 +210,12 @@ async function run(): Promise<NextResponse> {
 
     // Already sent for this campaign (e.g. a previous run crashed after sending)
     if (campaignId) {
-      const { count } = await admin
+      const { count, error: sentLookupError } = await admin
         .from('email_messages')
         .select('id', { count: 'exact', head: true })
         .eq('campaign_id', campaignId)
-        .eq('to_email', msg.recipient_email)
+        .eq('to_email', msg.recipient_email.trim().toLowerCase())
+      if (sentLookupError) throw new LookupFailed(`could not check for an earlier send: ${sentLookupError.message}`)
       if (count && count > 0) {
         await markSentOrSkipped(msg.id)
         return 'skipped'
@@ -176,12 +223,14 @@ async function run(): Promise<NextResponse> {
     }
 
     // Suppressed since it was queued (unsubscribed / bounced)
-    const { data: suppression } = await admin
+    const { data: suppression, error: suppressionError } = await admin
       .from('email_suppressions')
       .select('id')
       .in('email', suppressionKeys(msg.recipient_email))
       .limit(1)
       .maybeSingle()
+    // Not knowing is not "no": this person may have unsubscribed.
+    if (suppressionError) throw new LookupFailed(`could not check the suppression list: ${suppressionError.message}`)
     if (suppression) {
       await admin
         .from('scheduled_messages')
@@ -194,28 +243,53 @@ async function run(): Promise<NextResponse> {
     const body = msg.text_body || msg.body || ''
     const unsubUrl = buildUnsubscribeUrl(msg.recipient_email, campaignId)
 
-    await sendAndLogEmail({
-      to: msg.recipient_email,
-      subject: msg.subject || '',
-      html: renderEmailHtml({
-        body,
-        preheader: campaign?.preheader,
-        unsubscribeUrl: unsubUrl,
-        recipientEmail: msg.recipient_email,
-        postalAddress,
-        privacyUrl,
-        layout: campaign?.layout,
-      }),
-      text: renderEmailText(body, unsubUrl, { postalAddress, privacyUrl }),
-      from: senderEmail,
-      replyTo: senderEmail,
-      headers: buildListUnsubscribeHeaders(msg.recipient_email, campaignId),
-      campaignId: campaignId || undefined,
-      sentBy: msg.created_by || undefined,
-      loyaltyMemberId: msg.loyalty_member_id || undefined,
-      referralParticipantId: msg.referral_participant_id || undefined,
-      distributorLeadId: msg.distributor_lead_id || undefined,
-    })
+    try {
+      await sendAndLogEmail({
+        stream,
+        to: msg.recipient_email,
+        subject: msg.subject || '',
+        html: renderEmailHtml({
+          body,
+          preheader: campaign?.preheader,
+          unsubscribeUrl: unsubUrl,
+          recipientEmail: msg.recipient_email,
+          postalAddress,
+          privacyUrl,
+          layout: campaign?.layout,
+        }),
+        text: renderEmailText(body, unsubUrl, { postalAddress, privacyUrl }),
+        from: senderEmail,
+        replyTo: senderEmail,
+        headers: buildListUnsubscribeHeaders(msg.recipient_email, campaignId),
+        campaignId: campaignId || undefined,
+        sentBy: msg.created_by || undefined,
+        loyaltyMemberId: msg.loyalty_member_id || undefined,
+        referralParticipantId: msg.referral_participant_id || undefined,
+        distributorLeadId: msg.distributor_lead_id || undefined,
+      })
+    } catch (err) {
+      if (!(err instanceof EmailLogError)) throw err
+      // The email is in the recipient's inbox; only our record of it failed.
+      // Retrying would send it a second time, so the row is closed as sent
+      // and a person is told the campaign's numbers are one short.
+      await admin
+        .from('scheduled_messages')
+        .update({
+          status: 'sent',
+          error_message: `Sent, but could not be logged (message ${err.messageId})`,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', msg.id)
+      await raiseOpsAlert({
+        kind: 'other',
+        severity: 'warning',
+        scope: 'cron/messaging/process-scheduled',
+        message: 'A blast email was sent but could not be recorded. It was not sent again; the campaign report will be short by these emails.',
+        details: { campaignId, scheduledMessageId: msg.id, messageId: err.messageId },
+        dedupeKey: campaignId ? `blast-unlogged:${campaignId}` : undefined,
+      })
+      return 'sent'
+    }
 
     await markSentOrSkipped(msg.id)
     return 'sent'
@@ -223,7 +297,9 @@ async function run(): Promise<NextResponse> {
 
   try {
     // 3 + 4. Claim and send until out of budget, time, or work
-    while (budget > 0 && Date.now() - startedAt < TIME_BUDGET_MS) {
+    while (Date.now() - startedAt < TIME_BUDGET_MS) {
+      budget = await remainingBudget()
+      if (budget <= 0) break
       const { data, error } = await admin.rpc('claim_scheduled_messages', {
         p_limit: Math.min(CONCURRENCY, budget),
       })
@@ -247,6 +323,22 @@ async function run(): Promise<NextResponse> {
         }
 
         const errMsg = result.reason instanceof Error ? result.reason.message : 'Unknown error'
+        // A failed lookup says nothing about this email, so it does not use up
+        // one of the row's attempts: it waits and is tried again.
+        if (result.reason instanceof LookupFailed) {
+          retried++
+          await admin
+            .from('scheduled_messages')
+            .update({
+              status: 'pending',
+              attempts: Math.max(0, msg.attempts - 1),
+              error_message: errMsg,
+              scheduled_for: new Date(Date.now() + RETRY_BACKOFF_MS[0]).toISOString(),
+              updated_at: new Date().toISOString(),
+            })
+            .eq('id', msg.id)
+          continue
+        }
         if (!isPermanentFailure(result.reason) && msg.attempts < MAX_ATTEMPTS) {
           retried++
           const delay = RETRY_BACKOFF_MS[Math.min(msg.attempts - 1, RETRY_BACKOFF_MS.length - 1)]
@@ -276,7 +368,7 @@ async function run(): Promise<NextResponse> {
 
     return NextResponse.json({ sent, failed, retried, skipped, budgetRemaining: budget })
   } catch (error: unknown) {
-    console.error('[process-scheduled] Error:', error)
+    console.error('[process-scheduled] Error:', error instanceof Error ? error.message : error)
     return NextResponse.json(
       { error: 'Processing failed', sent, failed, retried, skipped },
       { status: 500 }
@@ -308,8 +400,57 @@ async function refreshCampaignStatus(admin: ReturnType<typeof createAdminClient>
     failed_count: failedCount || 0,
     updated_at: new Date().toISOString(),
   }
-  if (campaign?.status !== 'cancelled') {
+  // Only a campaign that is going out moves forward. A cancelled one stays
+  // cancelled, and one that is still being queued, awaiting approval or
+  // paused is not started (or marked sent) by the sender touching its rows.
+  const status = campaign?.status
+  if (status === 'sending' || status === 'scheduled') {
     update.status = (pendingCount || 0) === 0 ? 'sent' : 'sending'
   }
   await admin.from('messaging_campaigns').update(update).eq('id', cId)
+}
+
+/**
+ * A campaign left as a draft with queued rows never finished queueing: the
+ * request that was building it stopped. Nothing of it was sendable, so it is
+ * cancelled outright and staff are told to create it again.
+ */
+async function cancelStaleQueueing(admin: ReturnType<typeof createAdminClient>) {
+  const cutoff = new Date(Date.now() - STALE_QUEUEING_MS).toISOString()
+  const { data: stale, error } = await admin
+    .from('messaging_campaigns')
+    .select('id, name')
+    .eq('status', 'draft')
+    .not('scheduled_for', 'is', null)
+    .lt('updated_at', cutoff)
+    .limit(20)
+  if (error || !stale || stale.length === 0) return
+
+  for (const campaign of stale as Array<{ id: string; name: string | null }>) {
+    const claimed = await admin
+      .from('messaging_campaigns')
+      .update({
+        status: 'cancelled',
+        error_log: 'Queueing did not finish; nothing was sent.',
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', campaign.id)
+      .eq('status', 'draft')
+      .select('id')
+    if (claimed.error || !claimed.data || claimed.data.length === 0) continue
+    await admin
+      .from('scheduled_messages')
+      .update({ status: 'cancelled', error_message: 'Campaign queueing did not finish', updated_at: new Date().toISOString() })
+      .eq('related_entity_type', 'campaign')
+      .eq('related_entity_id', campaign.id)
+      .eq('status', 'pending')
+    await raiseOpsAlert({
+      kind: 'other',
+      severity: 'warning',
+      scope: 'cron/messaging/process-scheduled',
+      message: `The email blast "${campaign.name || campaign.id}" never finished queueing and was cancelled. Nothing was sent; create it again.`,
+      details: { campaignId: campaign.id },
+      dedupeKey: `blast-stale:${campaign.id}`,
+    })
+  }
 }

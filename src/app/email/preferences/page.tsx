@@ -90,10 +90,10 @@ export default async function EmailPreferencesPage({ searchParams }: Props) {
   if (!email) {
     return (
       <Wrapper>
-        <Header error title="This link isn’t valid" />
+        <Header error title="This link has expired" />
         <p className="text-sm text-[#A0A0A0] mb-6 text-center">
-          This preferences link is incomplete or has been changed. Enter your email and we&apos;ll
-          send you a new one.
+          Preferences links work for 30 days, and this one is too old or incomplete. Enter your
+          email and we&apos;ll send you a new one.
         </p>
         <ManageLinkForm />
         <Footer />

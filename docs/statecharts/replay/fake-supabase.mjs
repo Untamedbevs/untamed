@@ -21,8 +21,10 @@ export function createFakeDb({ tables = {}, unique = {} } = {}) {
 }
 
 class Rpc {
-  constructor(db, fn, args) { Object.assign(this, { db, fn, args }) }
+  constructor(db, fn, args) { Object.assign(this, { db, fn, args, rangeArgs: null }) }
   then(resolve, reject) { return this.run().then(resolve, reject) }
+  /** Paging over a function that returns rows, as PostgREST allows. */
+  range(a, b) { this.rangeArgs = [a, b]; return this }
 
   async run() {
     await Promise.resolve()
@@ -40,7 +42,9 @@ class Rpc {
     if (!impl) throw new Error(`fake db: no function ${this.fn}`)
     const saved = structuredClone(this.db.tables)
     try {
-      return { data: impl(this.db, this.args), error: null }
+      const data = impl(this.db, this.args)
+      const paged = this.rangeArgs && Array.isArray(data) ? data.slice(this.rangeArgs[0], this.rangeArgs[1] + 1) : data
+      return { data: paged, error: null }
     } catch (err) {
       for (const name of Object.keys(this.db.tables)) if (!(name in saved)) delete this.db.tables[name]
       Object.assign(this.db.tables, saved)

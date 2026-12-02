@@ -186,6 +186,25 @@ export async function getRepermissionRecipients(
   )
 }
 
+/**
+ * The addresses among `emails` with a recorded marketing opt-in on at least
+ * one active list, and currently allowed to receive it (21+ where the list
+ * needs it, allowed country, not paused, not suppressed). Used by blasts when
+ * EMAIL_BLAST_REQUIRE_OPT_IN is on. Throws if a lookup fails: treating a
+ * failed lookup as "nobody opted in" or "everybody did" would both be wrong.
+ */
+export async function optedInEmails(emails: string[]): Promise<Set<string>> {
+  const found = new Set<string>()
+  if (emails.length === 0) return found
+  const lists = await getEmailLists()
+  for (const list of lists) {
+    for (const recipient of await getMarketingRecipients(list.slug, emails)) {
+      found.add(recipient.email.trim().toLowerCase())
+    }
+  }
+  return found
+}
+
 export interface EmailList {
   slug: string
   name: string
