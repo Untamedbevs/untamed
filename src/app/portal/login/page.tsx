@@ -17,6 +17,7 @@ import {
   Mail,
   ShoppingBag,
 } from 'lucide-react'
+import { OFFLINE_MESSAGE } from '@/lib/forms/post-form'
 
 export default function PortalLoginPage() {
   return (
@@ -33,6 +34,7 @@ export default function PortalLoginPage() {
 }
 
 type Mode = 'password' | 'magic-link' | 'code'
+
 
 function PortalLoginForm() {
   const router = useRouter()
@@ -57,14 +59,21 @@ function PortalLoginForm() {
   useEffect(() => {
     if (typeof window === 'undefined') return
     const hash = window.location.hash || ''
+    // Our own callback (/portal/auth/callback) reports a failed link as
+    // ?error=...; Supabase's hosted redirect reports it in the hash. Either
+    // way the visitor clicked a link that didn't sign them in, and must be
+    // told so: mail scanners often open a link before the person does, which
+    // uses it up.
+    const query = new URLSearchParams(window.location.search)
     const hasOtpError =
+      query.has('error') ||
       hash.includes('otp_expired') ||
       hash.includes('access_denied') ||
       hash.includes('error=')
     if (hasOtpError) {
       setMode('code')
       setError(
-        'Your magic link expired or was pre-opened. Enter the 8-digit code from your email instead.'
+        'That sign-in link has expired or was already used. Enter the 8-digit code from the same email, or type your email and send a new one.'
       )
     }
   }, [])
@@ -84,6 +93,12 @@ function PortalLoginForm() {
     if (m.includes('rate limit')) {
       return 'Too many attempts. Please wait a moment before trying again.'
     }
+    if (m.includes('expired') || (m.includes('invalid') && (m.includes('token') || m.includes('otp') || m.includes('link')))) {
+      return 'That code is incorrect or has expired. Check the email again, or send a new code.'
+    }
+    if (m.includes('failed to fetch') || m.includes('networkerror') || m.includes('load failed')) {
+      return OFFLINE_MESSAGE
+    }
     return message
   }
 
@@ -93,21 +108,27 @@ function PortalLoginForm() {
     setError('')
     setInfo('')
 
-    const { error: authError } = await supabase.auth.signInWithPassword({
-      email: email.trim(),
-      password,
-    })
+    try {
+      const { error: authError } = await supabase.auth.signInWithPassword({
+        email: email.trim(),
+        password,
+      })
 
-    if (authError) {
-      setError(readableError(authError.message))
+      if (authError) {
+        setError(readableError(authError.message))
+        setLoading(false)
+        return
+      }
+
+      await fetch('/api/portal/link-identities', { method: 'POST' }).catch(() => {})
+
+      router.push(returnTo)
+      router.refresh()
+    } catch {
+      // A dropped connection must not leave the button spinning forever.
+      setError(OFFLINE_MESSAGE)
       setLoading(false)
-      return
     }
-
-    await fetch('/api/portal/link-identities', { method: 'POST' }).catch(() => {})
-
-    router.push(returnTo)
-    router.refresh()
   }
 
   async function handleSendMagicLink(e: React.FormEvent) {
@@ -116,14 +137,21 @@ function PortalLoginForm() {
     setError('')
     setInfo('')
 
-    const res = await fetch('/api/portal/magic-link', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        email: email.trim(),
-        returnTo,
-      }),
-    })
+    let res: Response
+    try {
+      res = await fetch('/api/portal/magic-link', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: email.trim(),
+          returnTo,
+        }),
+      })
+    } catch {
+      setError(OFFLINE_MESSAGE)
+      setLoading(false)
+      return
+    }
     const body = await res.json().catch(() => ({}))
 
     if (!res.ok) {
@@ -146,29 +174,34 @@ function PortalLoginForm() {
     setInfo('')
 
     const cleanCode = code.replace(/\s+/g, '').trim()
-    const { data, error: verifyError } = await supabase.auth.verifyOtp({
-      email: email.trim(),
-      token: cleanCode,
-      type: 'email',
-    })
+    try {
+      const { data, error: verifyError } = await supabase.auth.verifyOtp({
+        email: email.trim(),
+        token: cleanCode,
+        type: 'email',
+      })
 
-    if (verifyError) {
-      setError(readableError(verifyError.message))
+      if (verifyError) {
+        setError(readableError(verifyError.message))
+        setLoading(false)
+        return
+      }
+
+      await fetch('/api/portal/link-identities', { method: 'POST' }).catch(() => {})
+
+      const meta = data.user?.user_metadata || {}
+      const needsPassword =
+        meta.has_password !== true && meta.password_setup_skipped !== true
+      router.push(
+        needsPassword
+          ? `/portal/setup-password?returnTo=${encodeURIComponent(returnTo)}`
+          : returnTo
+      )
+      router.refresh()
+    } catch {
+      setError(OFFLINE_MESSAGE)
       setLoading(false)
-      return
     }
-
-    await fetch('/api/portal/link-identities', { method: 'POST' }).catch(() => {})
-
-    const meta = data.user?.user_metadata || {}
-    const needsPassword =
-      meta.has_password !== true && meta.password_setup_skipped !== true
-    router.push(
-      needsPassword
-        ? `/portal/setup-password?returnTo=${encodeURIComponent(returnTo)}`
-        : returnTo
-    )
-    router.refresh()
   }
 
   return (
@@ -227,6 +260,7 @@ function PortalLoginForm() {
                     onChange={(e) => setPassword(e.target.value)}
                     required
                     minLength={6}
+                    autoComplete="current-password"
                     className="w-full bg-[#0A0A0A] border border-[#2A2A2A] rounded-xl px-4 py-3 pr-12 text-white placeholder-[#666] focus:outline-none focus:border-[#9B30FF] transition-colors"
                     placeholder="Enter your password"
                   />

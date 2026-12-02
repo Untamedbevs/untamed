@@ -1,5 +1,6 @@
 'use client'
 
+import { signOutOfThisDevice } from '@/lib/auth/sign-out'
 import { useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
@@ -37,7 +38,7 @@ export default function AdminLoginPage() {
       ? await supabase.from('staff').select('is_active').eq('auth_user_id', user.id).maybeSingle()
       : { data: null }
     if (!staff || staff.is_active !== true) {
-      await supabase.auth.signOut()
+      await signOutOfThisDevice(supabase)
       setError('This account does not have admin access.')
       setLoading(false)
       return
@@ -75,6 +76,7 @@ export default function AdminLoginPage() {
             <input
               id="email"
               type="email"
+              autoComplete="username"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               required
@@ -90,6 +92,7 @@ export default function AdminLoginPage() {
             <input
               id="password"
               type="password"
+              autoComplete="current-password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               required

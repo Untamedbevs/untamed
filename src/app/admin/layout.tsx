@@ -1,5 +1,6 @@
 'use client'
 
+import { signOutOfThisDevice } from '@/lib/auth/sign-out'
 import { useState, useEffect } from 'react'
 import { usePathname, useRouter } from 'next/navigation'
 import Link from 'next/link'
@@ -319,7 +320,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
 
   async function handleSignOut() {
     const supabase = createClient()
-    await supabase.auth.signOut()
+    await signOutOfThisDevice(supabase)
     router.push('/admin/login')
     router.refresh()
   }

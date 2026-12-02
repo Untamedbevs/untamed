@@ -7,6 +7,7 @@ import { createClient } from '@/lib/supabase/client'
 import { PORTAL_OTP_LENGTH } from '@/lib/auth/portal-otp'
 import { EmailOptInCheckbox, emailOptInPayload } from '@/components/EmailSignupForm'
 import type { Drink } from '@/lib/drinks'
+import { OFFLINE_MESSAGE } from '@/lib/forms/post-form'
 
 interface JoinFormProps {
   /** Optional drink context (sets favorite drink + default theming). */
@@ -54,8 +55,12 @@ export function JoinForm({
     if (m.includes('rate limit')) {
       return 'Too many attempts. Please wait a moment before trying again.'
     }
+    if (m.includes('expired') || (m.includes('invalid') && (m.includes('otp') || m.includes('link')))) {
+      return 'That code is incorrect or expired. Check your email or resend.'
+    }
     return message
   }
+
 
   async function handleSendCode(e: React.FormEvent) {
     e.preventDefault()
@@ -63,21 +68,29 @@ export function JoinForm({
     setError('')
     setInfo('')
 
-    const res = await fetch('/api/portal/magic-link', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        email: email.trim(),
-        returnTo: redirectTo,
-        metadata: {
-          first_name: firstName.trim(),
-          favorite_drink_slug: drink?.slug || '',
-          visitor_id: visitorId || '',
-        },
-        // Separate marketing opt-in; starts a double opt-in when ticked.
-        emailSignup: emailOptInPayload(emailOptIn, emailOptInAge),
-      }),
-    })
+    let res: Response
+    try {
+      res = await fetch('/api/portal/magic-link', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: email.trim(),
+          returnTo: redirectTo,
+          metadata: {
+            first_name: firstName.trim(),
+            favorite_drink_slug: drink?.slug || '',
+            visitor_id: visitorId || '',
+          },
+          // Separate marketing opt-in; starts a double opt-in when ticked.
+          emailSignup: emailOptInPayload(emailOptIn, emailOptInAge),
+        }),
+      })
+    } catch {
+      // A dropped connection must not leave the button spinning forever.
+      setError(OFFLINE_MESSAGE)
+      setLoading(false)
+      return
+    }
     const body = await res.json().catch(() => ({}))
 
     if (!res.ok) {
@@ -99,30 +112,35 @@ export function JoinForm({
     setError('')
 
     const cleanCode = code.replace(/\s+/g, '').trim()
-    const { data, error: verifyError } = await supabase.auth.verifyOtp({
-      email: email.trim(),
-      token: cleanCode,
-      type: 'email',
-    })
+    try {
+      const { data, error: verifyError } = await supabase.auth.verifyOtp({
+        email: email.trim(),
+        token: cleanCode,
+        type: 'email',
+      })
 
-    if (verifyError) {
-      setError(readableError(verifyError.message))
+      if (verifyError) {
+        setError(readableError(verifyError.message))
+        setLoading(false)
+        return
+      }
+
+      // Provision the loyalty member + referral link + credit any referrer.
+      await fetch('/api/portal/link-identities', { method: 'POST' }).catch(() => {})
+
+      const meta = data.user?.user_metadata || {}
+      const needsPassword =
+        meta.has_password !== true && meta.password_setup_skipped !== true
+      router.push(
+        needsPassword
+          ? `/portal/setup-password?returnTo=${encodeURIComponent(redirectTo)}`
+          : redirectTo
+      )
+      router.refresh()
+    } catch {
+      setError(OFFLINE_MESSAGE)
       setLoading(false)
-      return
     }
-
-    // Provision the loyalty member + referral link + credit any referrer.
-    await fetch('/api/portal/link-identities', { method: 'POST' }).catch(() => {})
-
-    const meta = data.user?.user_metadata || {}
-    const needsPassword =
-      meta.has_password !== true && meta.password_setup_skipped !== true
-    router.push(
-      needsPassword
-        ? `/portal/setup-password?returnTo=${encodeURIComponent(redirectTo)}`
-        : redirectTo
-    )
-    router.refresh()
   }
 
   if (step === 'code') {
@@ -146,6 +164,8 @@ export function JoinForm({
             pattern={`\\d{${PORTAL_OTP_LENGTH}}`}
             maxLength={PORTAL_OTP_LENGTH}
             placeholder="8-digit code"
+            aria-label="8-digit code from your email"
+            autoComplete="one-time-code"
             value={code}
             onChange={(e) =>
               setCode(e.target.value.replace(/\D/g, '').slice(0, PORTAL_OTP_LENGTH))
@@ -156,7 +176,7 @@ export function JoinForm({
           />
         </div>
 
-        {error && <p className="text-red-400 text-sm">{error}</p>}
+        {error && <p role="alert" className="text-red-400 text-sm">{error}</p>}
 
         <button
           type="submit"
@@ -199,7 +219,10 @@ export function JoinForm({
         />
         <input
           type="text"
+          name="first-name"
           placeholder="First name"
+          aria-label="First name"
+          autoComplete="given-name"
           value={firstName}
           onChange={(e) => setFirstName(e.target.value)}
           className="w-full pl-12 pr-4 py-3.5 bg-untamed-black-light border border-card-border rounded-xl text-white placeholder:text-muted focus:outline-none transition-colors"
@@ -213,7 +236,10 @@ export function JoinForm({
         />
         <input
           type="email"
+          name="email"
           placeholder="Email (the one you order with)"
+          aria-label="Email (the one you order with)"
+          autoComplete="email"
           value={email}
           onChange={(e) => setEmail(e.target.value)}
           required
@@ -230,7 +256,7 @@ export function JoinForm({
         accentColor={color}
       />
 
-      {error && <p className="text-red-400 text-sm">{error}</p>}
+      {error && <p role="alert" className="text-red-400 text-sm">{error}</p>}
 
       <button
         type="submit"

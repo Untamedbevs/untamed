@@ -285,7 +285,9 @@ export default function NewReceiptPage() {
 
                 <div className="absolute top-1.5 left-1.5 bg-black/60 text-white text-[10px] px-1.5 py-0.5 rounded inline-flex items-center gap-1">
                   <ImageIcon className="w-3 h-3" />
-                  {Math.max(1, Math.round(item.file.size / 1024 / 1024))}MB
+                  {item.file.size < 1024 * 1024
+                    ? `${Math.max(1, Math.round(item.file.size / 1024))}KB`
+                    : `${(item.file.size / 1024 / 1024).toFixed(1)}MB`}
                 </div>
 
                 <button

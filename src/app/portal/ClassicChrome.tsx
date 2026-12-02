@@ -1,5 +1,6 @@
 'use client'
 
+import { signOutOfThisDevice } from '@/lib/auth/sign-out'
 import { useEffect, useState } from 'react'
 import { usePathname, useRouter } from 'next/navigation'
 import Link from 'next/link'
@@ -13,6 +14,7 @@ import {
   LayoutDashboard,
   LogOut,
   Menu,
+  Package,
   Receipt,
   Settings,
   Share2,
@@ -45,7 +47,8 @@ type NavItem = {
 const NAV_ITEMS: NavItem[] = [
   { href: '/portal', label: 'Dashboard', icon: LayoutDashboard },
   { href: '/shop', label: 'Shop', icon: ShoppingBag, external: true },
-  { href: '/portal/ugc', label: 'My UGC', icon: Camera },
+  { href: '/portal/orders', label: 'Orders', icon: Package },
+  { href: '/portal/ugc', label: 'My Moments', icon: Camera },
   { href: '/portal/receipts', label: 'Receipts', icon: Receipt },
   { href: '/portal/rewards', label: 'Rewards', icon: Trophy },
   { href: '/portal/referrals', label: 'Referrals', icon: Share2 },
@@ -104,7 +107,7 @@ export function ClassicChrome({
 
   async function handleSignOut() {
     const supabase = createClient()
-    await supabase.auth.signOut()
+    await signOutOfThisDevice(supabase)
     router.push('/portal/login')
     router.refresh()
   }

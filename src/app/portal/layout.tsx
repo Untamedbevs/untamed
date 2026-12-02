@@ -3,6 +3,13 @@ import { showsPackRewards } from '@/lib/rewards/preview'
 import { spiritAnimalFor } from '@/lib/rewards/spirit-animals'
 import { ClassicChrome } from './ClassicChrome'
 import { PackChrome } from './PackChrome'
+import type { Metadata } from 'next'
+
+/** Every portal page is a member's own account: named for the tab, and kept out of search results. */
+export const metadata: Metadata = {
+  title: 'Member Portal | Untamed Beverages',
+  robots: { index: false, follow: false },
+}
 
 /**
  * Members in the Pack Rewards preview get the app-style chrome; everyone else

@@ -94,6 +94,35 @@ export function isCartBlockedOnLocalhost(): boolean {
   return typeof window !== 'undefined' && window.location.host.includes('localhost')
 }
 
+/**
+ * Whether AccelPay's cart is on the page. brand.js adds an iframe with this id
+ * when it loads; if the script was blocked (a content blocker, a network
+ * problem, an AccelPay outage) there is no cart to add to.
+ */
+export function isCartLoaded(): boolean {
+  return typeof document !== 'undefined' && !!document.getElementById('accelpay-iframe')
+}
+
+/** Resolves true as soon as the cart is on the page, or false after `timeoutMs`. */
+export function waitForCart(timeoutMs = 8000): Promise<boolean> {
+  return new Promise((resolve) => {
+    if (isCartLoaded()) {
+      resolve(true)
+      return
+    }
+    const started = Date.now()
+    const timer = setInterval(() => {
+      if (isCartLoaded()) {
+        clearInterval(timer)
+        resolve(true)
+      } else if (Date.now() - started >= timeoutMs) {
+        clearInterval(timer)
+        resolve(false)
+      }
+    }, 200)
+  })
+}
+
 export interface CartLine {
   listingId: string
   variantId: string

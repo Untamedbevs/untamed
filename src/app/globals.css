@@ -456,3 +456,11 @@ iframe[src*="cart."] {
     animation: none;
   }
 }
+
+/*
+ * Age gate: a visitor who already answered (see lib/age-gate.ts, which marks
+ * <html> before the first paint) never sees the gate's loading screen.
+ */
+html[data-age-verified] .age-gate-loading {
+  display: none;
+}

@@ -5,6 +5,7 @@ import './globals.css'
 import Script from 'next/script'
 import { Suspense } from 'react'
 import { AgeGate } from '@/components/AgeGate'
+import { AGE_GATE_PREFLIGHT } from '@/lib/age-gate'
 import { AccelPayBrandScript } from '@/components/AccelPayBrandScript'
 import { TrackingProvider } from '@/components/TrackingProvider'
 import { ReferralBanner } from '@/components/ReferralBanner'
@@ -115,6 +116,9 @@ export default function RootLayout({
   return (
     <html lang="en" className={`${inter.variable} ${oswald.variable} ${cyberBrush.variable} ${dirtyHeadline.variable} ${helveticaCondensed.variable}`}>
       <head>
+        <Script id="age-gate-preflight" strategy="beforeInteractive">
+          {AGE_GATE_PREFLIGHT}
+        </Script>
         <Script id="accelpay-brand" strategy="beforeInteractive">
           {`window.apbrand = { id: 5008728 };`}
         </Script>

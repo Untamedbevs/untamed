@@ -188,7 +188,7 @@ export default function PortalUgcDetailPage({
                  
                 <img
                   src={asset.url}
-                  alt={submission.caption || 'UGC submission'}
+                  alt={submission.caption || 'Your post'}
                   className="w-full h-full object-cover"
                 />
               )}

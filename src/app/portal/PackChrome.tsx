@@ -1,5 +1,6 @@
 'use client'
 
+import { signOutOfThisDevice } from '@/lib/auth/sign-out'
 import { useEffect, useState } from 'react'
 import Image from 'next/image'
 import Link from 'next/link'
@@ -82,7 +83,7 @@ export function PackChrome({
 
   async function signOut() {
     document.cookie = `${WELCOMED_COOKIE}=; path=/; max-age=0`
-    await createClient().auth.signOut()
+    await signOutOfThisDevice(createClient())
     window.location.href = '/portal/login'
   }
 

@@ -55,7 +55,7 @@ export function UgcSubmissionCard({
            
           <img
             src={thumb}
-            alt={submission.caption || 'UGC submission'}
+            alt={submission.caption || 'Your post'}
             className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
           />
         ) : (
