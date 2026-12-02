@@ -11,7 +11,7 @@ if (PGlite) {
   const SLUG = 'test_flow'
   await db.query(`INSERT INTO email_flows (slug, name, trigger, stream, status) VALUES ($1, 'Test flow', 'order_placed', 'transactional', 'draft')`, [SLUG])
   const step = (subject, extra = {}) => ({ id: null, delay_hours: 24, subject, preheader: null, blocks: [{ type: 'text', text: subject }], list_slug: null, exit_if: null, is_active: true, ...extra })
-  const save = async (steps, slug = SLUG) => (await db.query(`SELECT * FROM email_flow_replace_steps($1, $2::jsonb)`, [slug, JSON.stringify(steps)])).rows
+  const save = async (steps, slug = SLUG, expected = 'draft') => (await db.query(`SELECT * FROM email_flow_replace_steps($1, $2::jsonb, $3)`, [slug, JSON.stringify(steps), expected])).rows
   const current = async () => (await db.query(`SELECT id, step_order, subject, delay_hours, is_active FROM email_flow_steps WHERE flow_slug = $1 ORDER BY step_order`, [SLUG])).rows
 
   test('new steps are saved in the order given, numbered from 1', async () => {
@@ -59,25 +59,27 @@ if (PGlite) {
     assert.deepEqual(await save([]), [])
     assert.deepEqual(await current(), [])
     await assert.rejects(() => save([step('x')], 'no_such_flow'), /not found/)
-    await assert.rejects(() => db.query(`SELECT * FROM email_flow_replace_steps($1, $2::jsonb)`, [SLUG, '{"not":"a list"}']), /JSON array/)
+    await assert.rejects(() => db.query(`SELECT * FROM email_flow_replace_steps($1, $2::jsonb, 'draft')`, [SLUG, '{"not":"a list"}']), /JSON array/)
   })
 
-  test('R12: a live flow\'s steps are replaced only for a caller allowed to change a live flow, checked under the lock', async () => {
+  test('final check 8: steps are saved only if the flow is still in the status the save was checked under', async () => {
     await save([step('Welcome')])
     const flowRow = async () => (await db.query(`SELECT status, updated_at FROM email_flows WHERE slug = $1`, [SLUG])).rows[0]
     const before = (await flowRow()).updated_at
     await db.query(`UPDATE email_flows SET status = 'active' WHERE slug = $1`, [SLUG])
-    await assert.rejects(() => save([step('Rewritten after activation')]), (err) => err.code === '55000' && /live/.test(err.message))
+    // Checked as a draft (no live checks), but activated in the meantime: refused, whoever saves.
+    await assert.rejects(() => save([step('Unchecked copy')], SLUG, 'draft'), (err) => err.code === '55000')
     assert.deepEqual((await current()).map((s) => s.subject), ['Welcome'], 'nothing changed')
-    const allowedSave = (await db.query(`SELECT * FROM email_flow_replace_steps($1, $2::jsonb, true)`, [SLUG, JSON.stringify([step('Admin edit')])])).rows
-    assert.deepEqual(allowedSave.map((s) => s.subject), ['Admin edit'])
+    // Checked as live: saved.
+    assert.deepEqual((await save([step('Checked live copy')], SLUG, 'active')).map((s) => s.subject), ['Checked live copy'])
     assert.ok((await flowRow()).updated_at > before, 'a save marks the flow changed, so an activation checked against older steps is refused')
     await db.query(`UPDATE email_flows SET status = 'draft' WHERE slug = $1`, [SLUG])
+    await assert.rejects(() => save([step('x')], SLUG, 'active'), (err) => err.code === '55000', 'and the other way round')
   })
 
   test('only the service role may call it, and the migration can run again', async () => {
     await applyMigration(db, '00049_email_flow_steps_atomic.sql')
-    const allowed = async (role) => (await db.query(`SELECT has_function_privilege($1, 'email_flow_replace_steps(text, jsonb, boolean)', 'EXECUTE') AS ok`, [role])).rows[0].ok
+    const allowed = async (role) => (await db.query(`SELECT has_function_privilege($1, 'email_flow_replace_steps(text, jsonb, text)', 'EXECUTE') AS ok`, [role])).rows[0].ok
     assert.deepEqual([await allowed('service_role'), await allowed('anon'), await allowed('authenticated')], [true, false, false])
   })
 }

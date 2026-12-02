@@ -16,23 +16,25 @@
 -- row (and so their link to emails already sent); steps without a known id
 -- are inserted; steps not in the list are deleted.
 --
--- A live (active) flow sends to real people with nobody pressing send, so its
--- steps are replaced only when the caller says it may change a live flow
--- (p_allow_live; the app passes it for admins only). That is checked here,
--- under the flow's lock, because a flow can be activated between the app
--- reading it as a draft and this call. Each save also marks the flow changed
--- (email_flows.updated_at), so an activation that checked the old steps is
--- refused instead of switching on steps nobody checked.
+-- A live (active) flow sends to real people with nobody pressing send, so the
+-- app checks a save differently for a live flow (admins only, content checks)
+-- than for a draft. p_expected_status is the status the app checked the save
+-- under; here, under the flow's lock, the save goes ahead only if the flow is
+-- still in that status, because it can be activated (or paused) in between.
+-- Each save also marks the flow changed (email_flows.updated_at), so an
+-- activation that checked the old steps is refused instead of switching on
+-- steps nobody checked.
 --
 -- Service role only. Adds one function; changes no data. Safe to re-run.
 -- ============================================================================
 
 BEGIN;
 
--- An earlier draft of this migration had no p_allow_live.
+-- Earlier drafts of this migration had other arguments.
 DROP FUNCTION IF EXISTS email_flow_replace_steps(TEXT, JSONB);
+DROP FUNCTION IF EXISTS email_flow_replace_steps(TEXT, JSONB, BOOLEAN);
 
-CREATE OR REPLACE FUNCTION email_flow_replace_steps(p_flow_slug TEXT, p_steps JSONB, p_allow_live BOOLEAN DEFAULT false)
+CREATE OR REPLACE FUNCTION email_flow_replace_steps(p_flow_slug TEXT, p_steps JSONB, p_expected_status TEXT)
 RETURNS SETOF email_flow_steps
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -54,8 +56,9 @@ BEGIN
   IF NOT FOUND THEN
     RAISE EXCEPTION 'email flow % not found', p_flow_slug USING ERRCODE = 'no_data_found';
   END IF;
-  IF v_status = 'active' AND p_allow_live IS NOT TRUE THEN
-    RAISE EXCEPTION 'email flow % is live', p_flow_slug USING ERRCODE = 'object_not_in_prerequisite_state';
+  IF v_status IS DISTINCT FROM p_expected_status THEN
+    RAISE EXCEPTION 'email flow % is % now, not %', p_flow_slug, v_status, p_expected_status
+      USING ERRCODE = 'object_not_in_prerequisite_state';
   END IF;
 
   -- Marks the flow changed: an activation checked against the old steps fails.
@@ -112,7 +115,7 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION email_flow_replace_steps(TEXT, JSONB, BOOLEAN) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION email_flow_replace_steps(TEXT, JSONB, BOOLEAN) TO service_role;
+REVOKE ALL ON FUNCTION email_flow_replace_steps(TEXT, JSONB, TEXT) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION email_flow_replace_steps(TEXT, JSONB, TEXT) TO service_role;
 
 COMMIT;

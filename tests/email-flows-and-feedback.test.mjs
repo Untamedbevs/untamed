@@ -60,20 +60,21 @@ test('a live flow can only be edited by someone who may send marketing', async (
   assert.equal(limited.saved.length, 0)
 })
 
-test('R12: a flow activated while a contractor was saving is not rewritten (the database refuses), and says so', async () => {
-  const db = flowSetup('contractor_full', 'draft')
-  db.functions.email_flow_replace_steps = (fake, args) => {
-    db.saved.push(args)
-    throw Object.assign(new Error('email flow welcome is live'), { code: '55000' })
+test('final check 8: a save checked as a draft is refused if the flow was activated meanwhile, whoever saves', async () => {
+  for (const role of ['contractor_full', 'admin']) {
+    const db = flowSetup(role, 'draft')
+    db.functions.email_flow_replace_steps = (fake, args) => {
+      db.saved.push(args)
+      throw Object.assign(new Error('email flow welcome is active now, not draft'), { code: '55000' })
+    }
+    const response = await saveSteps([GOOD])
+    assert.equal(response.status, 409, role)
+    assert.match((await response.json()).error, /changed while/)
+    assert.equal(db.saved[0].p_expected_status, 'draft', 'the database is told what the save was checked under')
   }
-  const response = await saveSteps([GOOD])
-  assert.equal(response.status, 409)
-  assert.match((await response.json()).error, /This flow is live/)
-  assert.equal(db.saved[0].p_allow_live, false, 'a contractor may not change a live flow, and the database checks that under its lock')
-
-  const admin = flowSetup('admin', 'active')
+  const live = flowSetup('admin', 'active')
   assert.equal((await saveSteps([GOOD])).status, 200)
-  assert.equal(admin.saved[0].p_allow_live, true)
+  assert.equal(live.saved[0].p_expected_status, 'active')
 })
 
 test('R12: activation is refused if the steps changed after they were checked', async () => {
