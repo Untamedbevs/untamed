@@ -1,8 +1,18 @@
 /**
  * Signed email links: unsubscribe and permission-confirm tokens.
  *
- * Tokens are HMAC-SHA256 signed with `CRON_SECRET` so they can't be guessed
- * or modified. Encoded as base64url for safe inclusion in URLs and headers.
+ * Tokens are HMAC-SHA256 signed so they can't be guessed or modified, and
+ * encoded as base64url for safe inclusion in URLs and headers.
+ *
+ * Signing key (see linkSigningKeys):
+ *   LINK_SIGNING_SECRET            signs new links. Until it is set, CRON_SECRET
+ *                                  signs them, as it always has.
+ *   LINK_SIGNING_SECRETS_PREVIOUS  comma-separated keys that still verify.
+ *   CRON_SECRET                    always still verifies, so every link already
+ *                                  sent keeps working.
+ * Unsubscribe links never expire, so a key that signed real email must stay in
+ * one of those three for as long as that email exists. To rotate CRON_SECRET,
+ * first copy its current value into LINK_SIGNING_SECRETS_PREVIOUS.
  *
  * Unsubscribe payload: { e: email, c: campaignId|null, v: 1 }  (never expires;
  *   recipients may unsubscribe months later, and links already sent must work)
@@ -31,12 +41,20 @@ export interface ConfirmPayload {
 /** Permission-request links stay valid for 90 days. */
 const CONFIRM_TOKEN_TTL_SECONDS = 90 * 24 * 60 * 60
 
-function getSecret(): string {
-  const secret = process.env.CRON_SECRET
-  if (!secret) {
-    throw new Error('CRON_SECRET env var is required for email link signing')
+/** The key new links are signed with, and every key a link may have been signed with. */
+export function linkSigningKeys(): { signing: string; verifying: string[] } {
+  const clean = (value: string | undefined) => value?.trim() || ''
+  const current = clean(process.env.LINK_SIGNING_SECRET)
+  const cron = clean(process.env.CRON_SECRET)
+  const previous = (process.env.LINK_SIGNING_SECRETS_PREVIOUS || '')
+    .split(',')
+    .map((key) => key.trim())
+    .filter(Boolean)
+  const signing = current || cron
+  if (!signing) {
+    throw new Error('LINK_SIGNING_SECRET (or CRON_SECRET) is required for email link signing')
   }
-  return secret
+  return { signing, verifying: [...new Set([signing, ...previous, cron].filter(Boolean))] }
 }
 
 function base64UrlEncode(buf: Buffer): string {
@@ -48,13 +66,13 @@ function base64UrlDecode(s: string): Buffer {
   return Buffer.from(padded, 'base64')
 }
 
-function hmac(payload: string): string {
-  return base64UrlEncode(createHmac('sha256', getSecret()).update(payload).digest())
+function hmac(payload: string, key: string): string {
+  return base64UrlEncode(createHmac('sha256', key).update(payload).digest())
 }
 
 function sign(payload: object, prefix: string): string {
   const body = base64UrlEncode(Buffer.from(JSON.stringify(payload)))
-  return `${body}.${hmac(prefix + body)}`
+  return `${body}.${hmac(prefix + body, linkSigningKeys().signing)}`
 }
 
 function verify(token: string, prefix: string): Record<string, unknown> | null {
@@ -64,9 +82,14 @@ function verify(token: string, prefix: string): Record<string, unknown> | null {
 
   const [body, sig] = parts
   try {
-    const a = Buffer.from(sig)
-    const b = Buffer.from(hmac(prefix + body))
-    if (a.length !== b.length || !timingSafeEqual(a, b)) return null
+    // Every key is tried, without stopping at the first match.
+    const given = Buffer.from(sig)
+    let valid = false
+    for (const key of linkSigningKeys().verifying) {
+      const expected = Buffer.from(hmac(prefix + body, key))
+      if (given.length === expected.length && timingSafeEqual(given, expected)) valid = true
+    }
+    if (!valid) return null
   } catch {
     return null
   }

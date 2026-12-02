@@ -143,8 +143,8 @@ export function getMarketingReadiness(): MarketingReadiness {
   if (!getPostalAddress()) {
     issues.push('EMAIL_POSTAL_ADDRESS is not set. CAN-SPAM requires a valid postal address in every marketing email.')
   }
-  if (!clean(process.env.CRON_SECRET)) {
-    issues.push('CRON_SECRET is not set, so unsubscribe links cannot be signed.')
+  if (!clean(process.env.LINK_SIGNING_SECRET) && !clean(process.env.CRON_SECRET)) {
+    issues.push('LINK_SIGNING_SECRET is not set, so unsubscribe links cannot be signed.')
   }
   // NEXT_PUBLIC_SITE_URL is optional: unset means the live site (DEFAULT_SITE_ORIGIN).
   if (/localhost|127\.0\.0\.1/.test(clean(process.env.NEXT_PUBLIC_SITE_URL) || '')) {

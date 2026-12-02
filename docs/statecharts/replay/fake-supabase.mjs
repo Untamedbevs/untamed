@@ -54,7 +54,11 @@ class Query {
   constructor(db, table) {
     Object.assign(this, { db, table, op: 'select', filters: [], returning: false, mode: null, rangeArgs: null, limitN: null })
   }
-  select() { if (this.op !== 'select') this.returning = true; return this }
+  select(_columns, opts = {}) {
+    if (this.op !== 'select') this.returning = true
+    else { this.countMode = opts.count || null; this.head = !!opts.head }
+    return this
+  }
   insert(rows) { this.op = 'insert'; this.payload = [rows].flat(); return this }
   update(values) { this.op = 'update'; this.payload = values; return this }
   upsert(rows, opts = {}) { this.op = 'upsert'; this.payload = [rows].flat(); this.conflict = (opts.onConflict || 'id').split(','); return this }
@@ -63,6 +67,11 @@ class Query {
   neq(k, v) { this.filters.push((r) => r[k] !== v); return this }
   in(k, vs) { this.filters.push((r) => vs.includes(r[k])); return this }
   is(k, v) { this.filters.push((r) => (r[k] ?? null) === v); return this }
+  gt(k, v) { this.filters.push((r) => r[k] != null && r[k] > v); return this }
+  gte(k, v) { this.filters.push((r) => r[k] != null && r[k] >= v); return this }
+  lt(k, v) { this.filters.push((r) => r[k] != null && r[k] < v); return this }
+  lte(k, v) { this.filters.push((r) => r[k] != null && r[k] <= v); return this }
+  contains(k, v) { this.filters.push((r) => Array.isArray(r[k]) && [v].flat().every((x) => r[k].includes(x))); return this }
   ilike(k, v) { this.filters.push((r) => String(r[k] ?? '').toLowerCase() === String(v).toLowerCase()); return this }
   not(k, op, v) {
     if (op !== 'is') throw new Error(`fake db: unsupported not(${op})`)
@@ -101,16 +110,19 @@ class Query {
         const { k, dir } = this.sortBy
         list = [...list].sort((a, b) => (a[k] < b[k] ? -dir : a[k] > b[k] ? dir : 0))
       }
+      const total = list.length
       if (this.rangeArgs) list = list.slice(this.rangeArgs[0], this.rangeArgs[1] + 1)
       if (this.limitN != null) list = list.slice(0, this.limitN)
-      return shape(list.map(copy))
+      if (this.head) return { data: null, count: total, error: null }
+      const result = shape(list.map(copy))
+      return this.countMode ? { ...result, count: total } : result
     }
     if (this.op === 'insert') {
       for (const row of this.payload)
         for (const cols of this.db.unique[this.table] || [])
           if (rows.some((r) => cols.every((c) => r[c] === row[c])))
             return { data: null, error: { code: '23505', message: `duplicate key on ${cols.join(',')}` } }
-      const added = this.payload.map((row) => ({ id: randomUUID(), ...copy(row) }))
+      const added = this.payload.map((row) => ({ id: randomUUID(), created_at: new Date().toISOString(), ...copy(row) }))
       rows.push(...added)
       return this.returning ? shape(added.map(copy)) : { data: null, error: null }
     }

@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createHash, timingSafeEqual } from 'crypto'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { creditOnlineOrder, parseAccelPaySale } from '@/lib/loyalty/orders'
 import { captureWebhookEvent } from '@/lib/shop/webhook-capture'
+import { isAccelPayWebhookAuthorized } from '@/lib/shop/webhook-auth'
 import { sendOrderPurchaseToMeta } from '@/lib/tracking/order-meta-purchase'
 
 export const dynamic = 'force-dynamic'
@@ -18,28 +18,8 @@ export const runtime = 'nodejs'
  * On each order we record the sale (idempotent) and either credit the matching
  * loyalty member immediately or hold a pending credit until they sign up.
  */
-function isAuthorized(request: NextRequest): boolean {
-  const secret = process.env.ACCELPAY_WEBHOOK_SECRET
-  // While no secret is configured, deliveries are accepted as they were
-  // before the security fixes. Setting ACCELPAY_WEBHOOK_SECRET (and ?token=
-  // on the AccelPay webhook URL) turns the check on with no code change.
-  if (!secret) {
-    console.warn('[webhooks/untamed-orders] ACCELPAY_WEBHOOK_SECRET is not set; accepting the delivery unauthenticated.')
-    return true
-  }
-  const provided =
-    new URL(request.url).searchParams.get('token') ||
-    request.headers.get('x-webhook-token') ||
-    request.headers.get('authorization')?.replace(/^Bearer\s+/i, '')
-  if (!provided) return false
-  // Hash both sides so the comparison is constant-time regardless of length.
-  const given = createHash('sha256').update(provided).digest()
-  const expected = createHash('sha256').update(secret).digest()
-  return timingSafeEqual(given, expected)
-}
-
 export async function POST(request: NextRequest) {
-  if (!isAuthorized(request)) {
+  if (!isAccelPayWebhookAuthorized(request, 'webhooks/untamed-orders')) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 

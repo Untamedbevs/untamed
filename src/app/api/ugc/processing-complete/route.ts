@@ -1,3 +1,4 @@
+import { secretsMatch } from '@/lib/auth/shared-secret'
 import { NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/admin'
 
@@ -49,7 +50,7 @@ export async function POST(request: Request) {
   }
 
   const provided = request.headers.get('x-untamed-webhook-secret')
-  if (!provided || provided !== expectedSecret) {
+  if (!secretsMatch(provided, expectedSecret)) {
     return NextResponse.json({ error: 'unauthorized' }, { status: 401 })
   }
 

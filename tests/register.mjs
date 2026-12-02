@@ -28,6 +28,9 @@ register('../docs/statecharts/replay/loader.mjs', import.meta.url, {
     },
     specifiers: {
       'next/headers': fake('next-headers.mjs'),
+      'next/navigation': fake('next-navigation.mjs'),
+      // Next's own package has no "exports" map, so plain Node needs the file name.
+      'next/server': path.resolve(import.meta.dirname, '../node_modules/next/server.js'),
     },
   },
 })

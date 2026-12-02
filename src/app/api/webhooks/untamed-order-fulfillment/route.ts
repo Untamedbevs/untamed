@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createHash, timingSafeEqual } from 'crypto'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { creditOnlineOrder, parseAccelPaySale } from '@/lib/loyalty/orders'
 import { captureWebhookEvent } from '@/lib/shop/webhook-capture'
+import { isAccelPayWebhookAuthorized } from '@/lib/shop/webhook-auth'
 import type { AccelPayJson } from '@/lib/shop/accelpay-json'
 
 export const dynamic = 'force-dynamic'
@@ -20,26 +20,6 @@ export const runtime = 'nodejs'
  * event raced ahead of `new_order`), we record + credit it now so nothing is
  * missed. Idempotent: re-processing a known sale is safe.
  */
-function isAuthorized(request: NextRequest): boolean {
-  const secret = process.env.ACCELPAY_WEBHOOK_SECRET
-  // While no secret is configured, deliveries are accepted as they were
-  // before the security fixes. Setting ACCELPAY_WEBHOOK_SECRET (and ?token=
-  // on the AccelPay webhook URL) turns the check on with no code change.
-  if (!secret) {
-    console.warn('[webhooks/untamed-order-fulfillment] ACCELPAY_WEBHOOK_SECRET is not set; accepting the delivery unauthenticated.')
-    return true
-  }
-  const provided =
-    new URL(request.url).searchParams.get('token') ||
-    request.headers.get('x-webhook-token') ||
-    request.headers.get('authorization')?.replace(/^Bearer\s+/i, '')
-  if (!provided) return false
-  // Hash both sides so the comparison is constant-time regardless of length.
-  const given = createHash('sha256').update(provided).digest()
-  const expected = createHash('sha256').update(secret).digest()
-  return timingSafeEqual(given, expected)
-}
-
 /**
  * The live "Fulfill Order" event sends a SHIPMENT object, not a sale: its
  * top-level `id` is the fulfillment id and the actual sale id lives in
@@ -62,7 +42,7 @@ function parseShipmentEvent(
 }
 
 export async function POST(request: NextRequest) {
-  if (!isAuthorized(request)) {
+  if (!isAccelPayWebhookAuthorized(request, 'webhooks/untamed-order-fulfillment')) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
