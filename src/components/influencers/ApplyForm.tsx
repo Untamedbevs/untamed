@@ -16,6 +16,7 @@ import {
 } from 'lucide-react'
 import { useTracking } from '@/components/TrackingProvider'
 import { trackLead } from '@/lib/tracking/meta-pixel'
+import { postForm } from '@/lib/forms/post-form'
 import {
   COMPENSATION_LABELS,
   COMPENSATION_PREFS,
@@ -79,54 +80,47 @@ export function ApplyForm() {
     const eventId = crypto.randomUUID()
     const attribution = getAttribution()
 
-    try {
-      const res = await fetch('/api/influencers/apply', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          name,
-          email,
-          phone: phone || undefined,
-          location: location || undefined,
-          primaryPlatform,
-          handle: cleanHandle(handle),
-          profileUrl,
-          otherHandles: otherHandles || undefined,
-          followerTier,
-          contentFocus,
-          compensation,
-          contentLink: contentLink || undefined,
-          message: message || undefined,
-          is21,
-          audienceIs21,
-          website: honeypot,
-          event_id: eventId,
-          fbp: readCookie('_fbp'),
-          fbc: readCookie('_fbc'),
-          ...attribution,
-        }),
-      })
-
-      const data = await res.json().catch(() => ({}))
-      if (!res.ok) throw new Error(data.error || 'Failed to submit')
-
-      trackLead({
-        eventID: eventId,
-        content_name: cleanHandle(handle) || name,
-        content_category: `influencer_${primaryPlatform}`,
-      })
-      trackEvent('form_complete', { form: 'influencer_apply', event_id: eventId })
-      setSubmitted(true)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Something went wrong')
-    } finally {
+    const result = await postForm('/api/influencers/apply', {
+      name,
+      email,
+      phone: phone || undefined,
+      location: location || undefined,
+      primaryPlatform,
+      handle: cleanHandle(handle),
+      profileUrl,
+      otherHandles: otherHandles || undefined,
+      followerTier,
+      contentFocus,
+      compensation,
+      contentLink: contentLink || undefined,
+      message: message || undefined,
+      is21,
+      audienceIs21,
+      website: honeypot,
+      event_id: eventId,
+      fbp: readCookie('_fbp'),
+      fbc: readCookie('_fbc'),
+      ...attribution,
+    })
+    if (!result.ok) {
+      setError(result.error)
       setLoading(false)
+      return
     }
+
+    trackLead({
+      eventID: eventId,
+      content_name: cleanHandle(handle) || name,
+      content_category: `influencer_${primaryPlatform}`,
+    })
+    trackEvent('form_complete', { form: 'influencer_apply', event_id: eventId })
+    setSubmitted(true)
+    setLoading(false)
   }
 
   if (submitted) {
     return (
-      <div className="p-8 sm:p-10 text-center">
+      <div className="p-8 sm:p-10 text-center" role="status">
         <CheckCircle className="w-12 h-12 mx-auto mb-4" style={{ color: CREATOR_PURPLE }} />
         <h3 className="text-2xl font-bold text-white mb-2">Application received</h3>
         <p className="text-untamed-white-muted max-w-md mx-auto">
@@ -151,6 +145,8 @@ export function ApplyForm() {
           <input
             type="text"
             placeholder="Your name *"
+            aria-label="Your name"
+            maxLength={200}
             value={name}
             onChange={(e) => setName(e.target.value)}
             required
@@ -163,6 +159,8 @@ export function ApplyForm() {
           <input
             type="email"
             placeholder="Email *"
+            aria-label="Email"
+            maxLength={254}
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             required
@@ -178,6 +176,8 @@ export function ApplyForm() {
           <input
             type="tel"
             placeholder="Phone"
+            aria-label="Phone"
+            maxLength={40}
             value={phone}
             onChange={(e) => setPhone(e.target.value)}
             autoComplete="tel"
@@ -189,6 +189,8 @@ export function ApplyForm() {
           <input
             type="text"
             placeholder="City, State *"
+            aria-label="City and state"
+            maxLength={200}
             value={location}
             onChange={(e) => setLocation(e.target.value)}
             required
@@ -200,8 +202,9 @@ export function ApplyForm() {
 
       <div className="grid sm:grid-cols-2 gap-4">
         <div>
-          <label className="block text-sm text-muted-foreground mb-1.5">Primary platform *</label>
+          <label htmlFor="creator-platform" className="block text-sm text-muted-foreground mb-1.5">Primary platform *</label>
           <select
+            id="creator-platform"
             value={primaryPlatform}
             onChange={(e) => setPrimaryPlatform(e.target.value as InfluencerPlatform)}
             className={selectClass}
@@ -218,6 +221,8 @@ export function ApplyForm() {
           <input
             type="text"
             placeholder="Handle *"
+            aria-label="Handle on your primary platform"
+            maxLength={120}
             value={handle}
             onChange={(e) => setHandle(e.target.value)}
             required
@@ -231,6 +236,8 @@ export function ApplyForm() {
         <input
           type="text"
           placeholder="Profile URL *  (instagram.com/you)"
+          aria-label="Profile URL"
+          maxLength={500}
           value={profileUrl}
           onChange={(e) => setProfileUrl(e.target.value)}
           required
@@ -243,6 +250,8 @@ export function ApplyForm() {
         <input
           type="text"
           placeholder="Other handles (TikTok, YouTube, etc.)"
+          aria-label="Other handles"
+          maxLength={400}
           value={otherHandles}
           onChange={(e) => setOtherHandles(e.target.value)}
           className={inputClass}
@@ -251,8 +260,9 @@ export function ApplyForm() {
 
       <div className="grid sm:grid-cols-2 gap-4">
         <div>
-          <label className="block text-sm text-muted-foreground mb-1.5">Followers *</label>
+          <label htmlFor="creator-followers" className="block text-sm text-muted-foreground mb-1.5">Followers *</label>
           <select
+            id="creator-followers"
             value={followerTier}
             onChange={(e) => setFollowerTier(e.target.value as FollowerTier)}
             required
@@ -267,8 +277,9 @@ export function ApplyForm() {
           </select>
         </div>
         <div>
-          <label className="block text-sm text-muted-foreground mb-1.5">Content focus *</label>
+          <label htmlFor="creator-focus" className="block text-sm text-muted-foreground mb-1.5">Content focus *</label>
           <select
+            id="creator-focus"
             value={contentFocus}
             onChange={(e) => setContentFocus(e.target.value as ContentFocus)}
             required
@@ -285,8 +296,9 @@ export function ApplyForm() {
       </div>
 
       <div>
-        <label className="block text-sm text-muted-foreground mb-1.5">How you’d like to work</label>
+        <label htmlFor="creator-compensation" className="block text-sm text-muted-foreground mb-1.5">How you’d like to work</label>
         <select
+          id="creator-compensation"
           value={compensation}
           onChange={(e) => setCompensation(e.target.value as CompensationPref)}
           className={selectClass}
@@ -304,6 +316,8 @@ export function ApplyForm() {
         <input
           type="text"
           placeholder="A post you’re proud of (URL)"
+          aria-label="Link to a post you are proud of"
+          maxLength={500}
           value={contentLink}
           onChange={(e) => setContentLink(e.target.value)}
           className={inputClass}
@@ -314,6 +328,7 @@ export function ApplyForm() {
         <MessageSquare className="absolute left-4 top-4 w-5 h-5" style={iconStyle} />
         <textarea
           placeholder="Why Untamed — and what you’d make"
+          aria-label="Why Untamed, and what you would make"
           value={message}
           onChange={(e) => setMessage(e.target.value)}
           rows={4}
@@ -326,6 +341,7 @@ export function ApplyForm() {
         Website
         <input
           type="text"
+          name="website"
           value={honeypot}
           onChange={(e) => setHoneypot(e.target.value)}
           tabIndex={-1}
@@ -354,7 +370,7 @@ export function ApplyForm() {
         <span>My audience is 21+. Paid posts will be disclosed. *</span>
       </label>
 
-      {error && <p className="text-red-400 text-sm">{error}</p>}
+      {error && <p role="alert" className="text-red-400 text-sm">{error}</p>}
 
       <button
         type="submit"

@@ -117,6 +117,33 @@ export function isLocationType(value: string): value is RetailLocationType {
   return (LOCATION_TYPES as readonly string[]).includes(value)
 }
 
+/**
+ * What happened to the visitor's place search:
+ *   none        no place was given
+ *   found       locations are ordered by distance from it
+ *   not_found   the lookup services don't know the place
+ *   unavailable the lookup services could not be reached
+ *   limited     this visitor has searched too often for now
+ */
+export type OriginStatus = 'none' | 'found' | 'not_found' | 'unavailable' | 'limited'
+
+/** What to tell the visitor when their search could not be used, or null. */
+export function originNotice(status: OriginStatus | undefined, query: string): string | null {
+  const place = query.trim()
+  switch (status) {
+    case 'not_found':
+      return place
+        ? `We couldn't find "${place}". Check the spelling or try a ZIP code. All locations are listed below.`
+        : 'Enter a city or ZIP code. All locations are listed below.'
+    case 'unavailable':
+      return 'Place search is not working right now. All locations are listed below; try again in a minute.'
+    case 'limited':
+      return 'That was a lot of searches. All locations are listed below; search again in a few minutes.'
+    default:
+      return null
+  }
+}
+
 export function toPublicLocation(
   row: RetailLocation,
   origin?: GeoPoint | null

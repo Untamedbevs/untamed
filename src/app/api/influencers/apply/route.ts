@@ -56,22 +56,6 @@ const applySchema = z.object({
   fbc: z.string().max(500).optional(),
 })
 
-const rateLimitMap = new Map<string, { count: number; resetAt: number }>()
-const RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000
-const RATE_LIMIT_MAX = 3
-
-function isRateLimited(ip: string): boolean {
-  const now = Date.now()
-  const entry = rateLimitMap.get(ip)
-  if (!entry || now > entry.resetAt) {
-    rateLimitMap.set(ip, { count: 1, resetAt: now + RATE_LIMIT_WINDOW_MS })
-    return false
-  }
-  if (entry.count >= RATE_LIMIT_MAX) return true
-  entry.count++
-  return false
-}
-
 function isHttpUrl(value: string): boolean {
   try {
     const u = new URL(value)
@@ -83,15 +67,12 @@ function isHttpUrl(value: string): boolean {
 
 export async function POST(request: NextRequest) {
   try {
-    const ip = request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || 'unknown'
-    if (isRateLimited(ip)) {
-      return NextResponse.json(
-        { error: 'Too many submissions. Please try again later.' },
-        { status: 429 }
-      )
-    }
+    const ip = clientIp(request.headers)
 
-    const body = await request.json()
+    const body = await request.json().catch(() => null)
+    if (!body || typeof body !== 'object') {
+      return NextResponse.json({ error: 'Invalid request.' }, { status: 400 })
+    }
     const parsed = applySchema.safeParse(body)
     if (!parsed.success) {
       return NextResponse.json(
@@ -106,16 +87,6 @@ export async function POST(request: NextRequest) {
 
     const data = parsed.data
 
-    const allowed = await takeRateLimits([
-      [RATE_LIMITS.influencerPerIp, clientIp(request.headers)],
-      [RATE_LIMITS.influencerPerEmail, data.email],
-    ])
-    if (!allowed) {
-      return NextResponse.json(
-        { error: 'Too many applications from here. Please try again later.' },
-        { status: 429 }
-      )
-    }
     const profileUrl = withHttps(data.profileUrl)
     if (!isHttpUrl(profileUrl)) {
       return NextResponse.json({ error: 'Profile URL must be a valid link' }, { status: 400 })
@@ -124,6 +95,20 @@ export async function POST(request: NextRequest) {
     const contentLink = data.contentLink ? withHttps(data.contentLink) : null
     if (contentLink && !isHttpUrl(contentLink)) {
       return NextResponse.json({ error: 'Content link must be a valid URL' }, { status: 400 })
+    }
+
+    // Counted only once the application is valid: a mistyped link can be
+    // corrected and resent. (This used to be a per-instance Map that also
+    // counted every validation error, so three typos locked an applicant out.)
+    const allowed = await takeRateLimits([
+      [RATE_LIMITS.influencerPerIp, ip],
+      [RATE_LIMITS.influencerPerEmail, data.email],
+    ])
+    if (!allowed) {
+      return NextResponse.json(
+        { error: 'Too many applications from here. Please try again later.' },
+        { status: 429 }
+      )
     }
 
     const supabase = createAdminClient()
@@ -181,7 +166,7 @@ export async function POST(request: NextRequest) {
           lastName: rest.join(' ') || null,
           fbc: data.fbc || fbcFromFbclid(attribution.converting_fbclid || attribution.first_fbclid),
           fbp: data.fbp,
-          clientIpAddress: ip !== 'unknown' ? ip : null,
+          clientIpAddress: ip,
           clientUserAgent: request.headers.get('user-agent'),
         },
         customData: {

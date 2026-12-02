@@ -23,6 +23,9 @@ const contactSchema = z.object({
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json().catch(() => null)
+    if (!body || typeof body !== 'object') {
+      return NextResponse.json({ error: 'Invalid request.' }, { status: 400 })
+    }
     const parsed = contactSchema.safeParse(body)
 
     if (!parsed.success) {

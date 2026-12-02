@@ -13,6 +13,12 @@ export interface GeocodeCandidate {
 
 const NOMINATIM_UA = 'UntamedBeverages/1.0 (https://untamedbeverages.com; locations lookup)'
 
+/**
+ * Neither lookup service promises an answer time, and a request with no limit
+ * holds the visitor's page (and the function) until the platform gives up.
+ */
+const LOOKUP_TIMEOUT_MS = 5000
+
 interface NominatimHit {
   lat: string
   lon: string
@@ -97,6 +103,7 @@ async function nominatimSearch(query: string): Promise<GeocodeCandidate[]> {
   const res = await fetch(url.toString(), {
     headers: { Accept: 'application/json', 'User-Agent': NOMINATIM_UA },
     next: { revalidate: 0 },
+    signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS),
   })
   if (!res.ok) return []
   const hits = (await res.json()) as NominatimHit[]
@@ -137,7 +144,10 @@ async function censusSearch(query: string): Promise<GeocodeCandidate[]> {
   url.searchParams.set('benchmark', '4')
   url.searchParams.set('format', 'json')
 
-  const res = await fetch(url.toString(), { next: { revalidate: 0 } })
+  const res = await fetch(url.toString(), {
+    next: { revalidate: 0 },
+    signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS),
+  })
   if (!res.ok) return []
   const data = (await res.json()) as { result?: { addressMatches?: CensusMatch[] } }
   const matches = data.result?.addressMatches || []
@@ -204,11 +214,33 @@ export async function geocodeQuery(query: string): Promise<GeocodeCandidate[]> {
   return rank(dedupe(collected), trimmed).slice(0, 6)
 }
 
+/**
+ * Where a visitor's "city or ZIP" is, for the public store locator.
+ *
+ * Returns null when neither service knows the place. Throws only when neither
+ * could be asked (both down, blocked or timed out), so the caller can tell
+ * "we don't know that place" from "we couldn't look it up right now".
+ */
 export async function geocodeOrigin(query: string): Promise<GeocodeCandidate | null> {
   const trimmed = query.trim()
   if (trimmed.length < 2) return null
-  const hits = rank(await nominatimSearch(trimmed), trimmed)
-  if (hits[0]) return hits[0]
-  const census = await censusSearch(trimmed)
-  return census[0] || null
+
+  let failures = 0
+  let lastError: unknown = null
+  try {
+    const hits = rank(await nominatimSearch(trimmed), trimmed)
+    if (hits[0]) return hits[0]
+  } catch (err) {
+    failures++
+    lastError = err
+  }
+  try {
+    const census = await censusSearch(trimmed)
+    if (census[0]) return census[0]
+  } catch (err) {
+    failures++
+    lastError = err
+  }
+  if (failures === 2) throw lastError instanceof Error ? lastError : new Error('Place lookup failed')
+  return null
 }

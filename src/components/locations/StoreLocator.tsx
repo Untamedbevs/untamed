@@ -9,21 +9,28 @@ import {
   formatAddress,
   isOnPremiseLocation,
   LOCATION_TYPE_LABELS,
+  originNotice,
   type GeoPoint,
+  type OriginStatus,
   type PublicRetailLocation,
 } from '@/lib/retail/locations'
+import { OFFLINE_MESSAGE } from '@/lib/forms/post-form'
 
 interface LocatorResponse {
   locations: PublicRetailLocation[]
   origin: GeoPoint | null
   originLabel: string | null
+  originStatus?: OriginStatus
 }
+
+const LOAD_FAILED = "We couldn't load the locations just now. Please try again in a minute."
 
 export function StoreLocator() {
   const [query, setQuery] = useState('')
   const [loading, setLoading] = useState(true)
   const [locating, setLocating] = useState(false)
   const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
   const [data, setData] = useState<LocatorResponse>({
     locations: [],
     origin: null,
@@ -34,24 +41,35 @@ export function StoreLocator() {
   const load = useCallback(async (params: URLSearchParams) => {
     setLoading(true)
     setError('')
+    setNotice('')
+    let res: Response
     try {
-      const res = await fetch(`/api/locations?${params.toString()}`)
-      const json = (await res.json()) as LocatorResponse & { error?: string }
-      if (!res.ok) throw new Error(json.error || 'Could not load locations')
+      res = await fetch(`/api/locations?${params.toString()}`)
+    } catch {
+      setError(OFFLINE_MESSAGE)
+      setLoading(false)
+      setLocating(false)
+      return
+    }
+    const json = (await res.json().catch(() => null)) as LocatorResponse | null
+    if (!res.ok || !json) {
+      setError(LOAD_FAILED)
+    } else {
       const locations = json.locations || []
       const origin = json.origin || null
       setData({
         locations,
         origin,
         originLabel: json.originLabel || null,
+        originStatus: json.originStatus,
       })
+      // The search was understood but could not be used: say why the list
+      // below is not ordered by distance.
+      setNotice(originNotice(json.originStatus, params.get('near') || '') || '')
       setSelectedId(pickMostRelevantId(locations, origin))
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not load locations')
-    } finally {
-      setLoading(false)
-      setLocating(false)
     }
+    setLoading(false)
+    setLocating(false)
   }, [])
 
   useEffect(() => {
@@ -99,7 +117,7 @@ export function StoreLocator() {
       },
       () => {
         setLocating(false)
-        setError('Could not read your location. Try a city or ZIP instead.')
+        setError("We couldn't read your location. Type a city or ZIP instead.")
       },
       { enableHighAccuracy: false, timeout: 10000 }
     )
@@ -128,21 +146,28 @@ export function StoreLocator() {
           <form onSubmit={search} className="flex flex-col sm:flex-row gap-3 max-w-2xl mx-auto">
             <input
               type="text"
+              name="near"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="City or ZIP — Fort Myers, 32803"
+              aria-label="City or ZIP code"
+              autoComplete="postal-code"
+              maxLength={120}
               className="flex-1 rounded-full border border-untamed-white/15 bg-untamed-black-card px-5 py-3 text-untamed-white placeholder:text-[#666] focus:outline-none focus:border-[#9B30FF]"
             />
             <button
               type="submit"
-              className="rounded-full bg-untamed-white text-untamed-black font-semibold px-6 py-3 hover:bg-panther-light hover:text-white transition-colors"
+              disabled={loading}
+              className="inline-flex items-center justify-center gap-2 rounded-full bg-untamed-white text-untamed-black font-semibold px-6 py-3 hover:bg-panther-light hover:text-white transition-colors disabled:opacity-60"
             >
+              {loading && !locating && data.locations.length > 0 && <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />}
               Find locations
             </button>
             <button
               type="button"
               onClick={useMyLocation}
-              className="inline-flex items-center justify-center gap-2 rounded-full border border-untamed-white/20 text-untamed-white px-5 py-3 hover:border-untamed-white transition-colors"
+              disabled={locating}
+              className="inline-flex items-center justify-center gap-2 rounded-full border border-untamed-white/20 text-untamed-white px-5 py-3 hover:border-untamed-white transition-colors disabled:opacity-60"
             >
               {locating ? <Loader2 className="w-4 h-4 animate-spin" /> : <Navigation className="w-4 h-4" />}
               Near me
@@ -153,7 +178,16 @@ export function StoreLocator() {
               Closest buy and try spots near {data.originLabel}
             </p>
           )}
-          {error && <p className="mt-3 text-sm text-red-400">{error}</p>}
+          {notice && (
+            <p role="status" className="mt-3 text-sm text-[#FFD700]">
+              {notice}
+            </p>
+          )}
+          {error && (
+            <p role="alert" className="mt-3 text-sm text-red-400">
+              {error}
+            </p>
+          )}
         </div>
       </section>
 
@@ -187,10 +221,19 @@ export function StoreLocator() {
           </div>
 
           <div className="space-y-6 lg:max-h-[520px] lg:overflow-y-auto lg:pr-1">
-            {data.locations.length === 0 && !loading && (
+            {data.locations.length === 0 && !loading && !error && (
               <p className="text-untamed-white-muted text-sm">
                 No published locations yet. Check back soon, or carry Untamed in your store.
               </p>
+            )}
+            {data.locations.length === 0 && !loading && error && (
+              <button
+                type="button"
+                onClick={() => void load(new URLSearchParams())}
+                className="rounded-full border border-untamed-white/20 px-5 py-2.5 text-sm text-untamed-white hover:border-untamed-white transition-colors"
+              >
+                Try again
+              </button>
             )}
             {data.origin && (closestBuy || closestTry) && (
               <div>

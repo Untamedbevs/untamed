@@ -14,6 +14,7 @@ import type { DistributorBusinessType, VolumeInterest } from '@/lib/referral/typ
 import { useTracking } from '@/components/TrackingProvider'
 import { EmailOptInCheckbox, emailOptInPayload } from '@/components/EmailSignupForm'
 import { trackLead } from '@/lib/tracking/meta-pixel'
+import { postForm } from '@/lib/forms/post-form'
 
 interface DistributorLeadFormProps {
   referrerName?: string | null
@@ -60,51 +61,42 @@ export function DistributorLeadForm({ referrerName, onSuccess, defaultBusinessTy
     const eventId = crypto.randomUUID()
     const attribution = getAttribution()
 
-    try {
-      const res = await fetch('/api/distributor/lead', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          businessName,
-          contactName,
-          email,
-          phone: phone || undefined,
-          location: location || undefined,
-          businessType,
-          volumeInterest: volumeInterest || undefined,
-          message: message || undefined,
-          // Separate trade-updates opt-in; starts a double opt-in when ticked.
-          emailSignup: emailOptInPayload(emailOptIn),
-          ref: ref || undefined,
-          event_id: eventId,
-          fbp: readCookie('_fbp'),
-          fbc: readCookie('_fbc'),
-          ...attribution,
-        }),
-      })
-
-      if (!res.ok) {
-        const data = await res.json()
-        throw new Error(data.error || 'Failed to submit')
-      }
-
-      trackLead({
-        eventID: eventId,
-        content_name: businessName,
-        content_category: businessType,
-      })
-      trackEvent('form_complete', { form: 'distributor_lead', event_id: eventId })
-      setSubmitted(true)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Something went wrong')
-    } finally {
+    const result = await postForm('/api/distributor/lead', {
+      businessName,
+      contactName,
+      email,
+      phone: phone || undefined,
+      location: location || undefined,
+      businessType,
+      volumeInterest: volumeInterest || undefined,
+      message: message || undefined,
+      // Separate trade-updates opt-in; starts a double opt-in when ticked.
+      emailSignup: emailOptInPayload(emailOptIn),
+      ref: ref || undefined,
+      event_id: eventId,
+      fbp: readCookie('_fbp'),
+      fbc: readCookie('_fbc'),
+      ...attribution,
+    })
+    if (!result.ok) {
+      setError(result.error)
       setLoading(false)
+      return
     }
+
+    trackLead({
+      eventID: eventId,
+      content_name: businessName,
+      content_category: businessType,
+    })
+    trackEvent('form_complete', { form: 'distributor_lead', event_id: eventId })
+    setSubmitted(true)
+    setLoading(false)
   }
 
   if (submitted) {
     return (
-      <div className="p-8 text-center">
+      <div className="p-8 text-center" role="status">
         <CheckCircle className="w-12 h-12 text-green-400 mx-auto mb-4" />
         <h3 className="text-2xl font-bold text-white mb-2">Inquiry Received</h3>
         <p className="text-muted-foreground mb-6">
@@ -143,6 +135,9 @@ export function DistributorLeadForm({ referrerName, onSuccess, defaultBusinessTy
           <input
             type="text"
             placeholder="Business name *"
+            aria-label="Business name"
+            autoComplete="organization"
+            maxLength={200}
             value={businessName}
             onChange={(e) => setBusinessName(e.target.value)}
             required
@@ -154,6 +149,9 @@ export function DistributorLeadForm({ referrerName, onSuccess, defaultBusinessTy
           <input
             type="text"
             placeholder="Your name *"
+            aria-label="Your name"
+            autoComplete="name"
+            maxLength={200}
             value={contactName}
             onChange={(e) => setContactName(e.target.value)}
             required
@@ -168,6 +166,9 @@ export function DistributorLeadForm({ referrerName, onSuccess, defaultBusinessTy
           <input
             type="email"
             placeholder="Email *"
+            aria-label="Email"
+            autoComplete="email"
+            maxLength={254}
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             required
@@ -179,6 +180,9 @@ export function DistributorLeadForm({ referrerName, onSuccess, defaultBusinessTy
           <input
             type="tel"
             placeholder="Phone"
+            aria-label="Phone"
+            autoComplete="tel"
+            maxLength={100}
             value={phone}
             onChange={(e) => setPhone(e.target.value)}
             className={inputClass}
@@ -191,6 +195,8 @@ export function DistributorLeadForm({ referrerName, onSuccess, defaultBusinessTy
         <input
           type="text"
           placeholder="City, State / Region"
+          aria-label="City and state or region"
+          maxLength={200}
           value={location}
           onChange={(e) => setLocation(e.target.value)}
           className={inputClass}
@@ -199,8 +205,9 @@ export function DistributorLeadForm({ referrerName, onSuccess, defaultBusinessTy
 
       <div className="grid sm:grid-cols-2 gap-4">
         <div>
-          <label className="block text-sm text-muted-foreground mb-1.5">Business Type *</label>
+          <label htmlFor="lead-business-type" className="block text-sm text-muted-foreground mb-1.5">Business Type *</label>
           <select
+            id="lead-business-type"
             value={businessType}
             onChange={(e) => setBusinessType(e.target.value as DistributorBusinessType)}
             className={selectClass}
@@ -211,8 +218,9 @@ export function DistributorLeadForm({ referrerName, onSuccess, defaultBusinessTy
           </select>
         </div>
         <div>
-          <label className="block text-sm text-muted-foreground mb-1.5">Volume Interest</label>
+          <label htmlFor="lead-volume-interest" className="block text-sm text-muted-foreground mb-1.5">Volume Interest</label>
           <select
+            id="lead-volume-interest"
             value={volumeInterest}
             onChange={(e) => setVolumeInterest(e.target.value as VolumeInterest)}
             className={selectClass}
@@ -229,6 +237,7 @@ export function DistributorLeadForm({ referrerName, onSuccess, defaultBusinessTy
         <MessageSquare className="absolute left-4 top-4 w-5 h-5 text-orange-400" />
         <textarea
           placeholder="Tell us about your business and interest..."
+          aria-label="About your business and interest"
           value={message}
           onChange={(e) => setMessage(e.target.value)}
           rows={4}
@@ -244,11 +253,11 @@ export function DistributorLeadForm({ referrerName, onSuccess, defaultBusinessTy
         accentColor="#FF8C2A"
       />
 
-      {error && <p className="text-red-400 text-sm">{error}</p>}
+      {error && <p role="alert" className="text-red-400 text-sm">{error}</p>}
 
       <button
         type="submit"
-        disabled={loading || !businessName || !contactName || !email}
+        disabled={loading || !businessName.trim() || !contactName.trim() || !email.trim()}
         className="w-full flex items-center justify-center gap-2 py-3.5 rounded-full font-bold text-black uppercase tracking-wider transition-all duration-300 hover:scale-[1.02] hover:shadow-lg disabled:opacity-50 disabled:cursor-not-allowed"
         style={{
           backgroundColor: '#FF8C2A',

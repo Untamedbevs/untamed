@@ -17,6 +17,7 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import Link from 'next/link'
 import { ArrowRight, CheckCircle, Loader2, Mail, User } from 'lucide-react'
 import { useTracking } from '@/components/TrackingProvider'
+import { postForm } from '@/lib/forms/post-form'
 import {
   SIGNUP_AGE_TEXT,
   SIGNUP_COPY_VERSION,
@@ -237,32 +238,25 @@ export function EmailSignupForm({
     if (verifyIssue) return setError(verifyIssue)
 
     setSending(true)
-    try {
-      const res = await fetch('/api/email/subscribe', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          email: email.trim(),
-          firstName: firstName.trim() || undefined,
-          lists: chosen,
-          ageAttested: ageConfirmed,
-          timezone: browserTimeZone(),
-          placement,
-          copyVersion: SIGNUP_COPY_VERSION,
-          website: honeypot,
-          turnstileToken: turnstile.token || undefined,
-        }),
-      })
-      const data = await res.json().catch(() => ({}))
-      if (!res.ok) throw new Error(data.error || 'Something went wrong. Please try again.')
+    const result = await postForm('/api/email/subscribe', {
+      email: email.trim(),
+      firstName: firstName.trim() || undefined,
+      lists: chosen,
+      ageAttested: ageConfirmed,
+      timezone: browserTimeZone(),
+      placement,
+      copyVersion: SIGNUP_COPY_VERSION,
+      website: honeypot,
+      turnstileToken: turnstile.token || undefined,
+    })
+    if (result.ok) {
       trackEvent('form_complete', { form: 'email_signup', placement })
       setSentTo(email.trim())
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Something went wrong. Please try again.')
+    } else {
+      setError(result.error)
       turnstile.reset()
-    } finally {
-      setSending(false)
     }
+    setSending(false)
   }
 
   function startOver() {

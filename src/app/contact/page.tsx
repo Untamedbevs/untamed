@@ -10,6 +10,9 @@ import {
 } from 'lucide-react'
 import { Navigation } from '@/components/Navigation'
 import { Footer } from '@/components/Footer'
+import { postForm } from '@/lib/forms/post-form'
+
+const MIN_MESSAGE_LENGTH = 10
 
 const SUBJECTS = [
   { value: 'general', label: 'General Inquiry', icon: MessageCircle },
@@ -35,31 +38,19 @@ export default function ContactPage() {
     setLoading(true)
     setError('')
 
-    try {
-      const res = await fetch('/api/contact', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          name,
-          email,
-          subject,
-          message,
-          website: honeypot,
-        }),
-      })
-
-      if (!res.ok) {
-        const data = await res.json()
-        throw new Error(data.error || 'Failed to submit')
-      }
-
-      setSubmitted(true)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Something went wrong')
-    } finally {
-      setLoading(false)
-    }
+    const result = await postForm('/api/contact', {
+      name,
+      email,
+      subject,
+      message,
+      website: honeypot,
+    })
+    if (result.ok) setSubmitted(true)
+    else setError(result.error)
+    setLoading(false)
   }
+
+  const messageTooShort = message.trim().length < MIN_MESSAGE_LENGTH
 
   return (
     <div className="flex flex-col min-h-screen bg-untamed-black">
@@ -87,13 +78,13 @@ export default function ContactPage() {
             </p>
             <p className="text-sm text-untamed-white-muted/80 mt-4">
               Retailers and bars:{' '}
-              <a href="/retail" className="text-[#FF8C2A] hover:underline">
+              <Link href="/retail" className="text-[#FF8C2A] hover:underline">
                 carry Untamed
-              </a>
+              </Link>
               . Creators:{' '}
-              <a href="/influencers" className="text-[#9B30FF] hover:underline">
+              <Link href="/influencers" className="text-[#9B30FF] hover:underline">
                 apply to partner
-              </a>
+              </Link>
               .
             </p>
           </motion.div>
@@ -103,6 +94,7 @@ export default function ContactPage() {
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               transition={{ duration: 0.4 }}
+              role="status"
               className="text-center p-10 rounded-2xl border border-card-border bg-untamed-black-card"
             >
               <CheckCircle className="w-14 h-14 text-green-400 mx-auto mb-5" />
@@ -126,15 +118,16 @@ export default function ContactPage() {
               className="rounded-2xl border border-card-border bg-untamed-black-card p-6 md:p-10 space-y-5"
             >
               {/* Subject pills */}
-              <div>
-                <label className="block text-sm text-untamed-white-muted mb-2.5 font-medium">
+              <div role="group" aria-labelledby="contact-subject-label">
+                <p id="contact-subject-label" className="block text-sm text-untamed-white-muted mb-2.5 font-medium">
                   What&apos;s this about?
-                </label>
+                </p>
                 <div className="flex flex-wrap gap-2">
                   {SUBJECTS.map(({ value, label, icon: Icon }) => (
                     <button
                       key={value}
                       type="button"
+                      aria-pressed={subject === value}
                       onClick={() => setSubject(value)}
                       className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-sm font-medium transition-all duration-200 border ${
                         subject === value
@@ -155,7 +148,11 @@ export default function ContactPage() {
                   <User className="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-[#FFD700]" />
                   <input
                     type="text"
+                    name="name"
                     placeholder="Your name *"
+                    aria-label="Your name"
+                    autoComplete="name"
+                    maxLength={200}
                     value={name}
                     onChange={(e) => setName(e.target.value)}
                     required
@@ -166,7 +163,11 @@ export default function ContactPage() {
                   <Mail className="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-[#FFD700]" />
                   <input
                     type="email"
+                    name="email"
                     placeholder="Email *"
+                    aria-label="Email"
+                    autoComplete="email"
+                    maxLength={254}
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     required
@@ -191,7 +192,11 @@ export default function ContactPage() {
               <div className="relative">
                 <MessageSquare className="absolute left-4 top-4 w-5 h-5 text-[#FFD700]" />
                 <textarea
+                  name="message"
                   placeholder="Your message *"
+                  aria-label="Your message"
+                  aria-describedby="contact-message-hint"
+                  minLength={MIN_MESSAGE_LENGTH}
                   value={message}
                   onChange={(e) => setMessage(e.target.value)}
                   required
@@ -204,19 +209,27 @@ export default function ContactPage() {
                 </span>
               </div>
 
+              {/* The button stays off until the message is long enough; say so
+                  instead of leaving a dead button with no explanation. */}
+              <p id="contact-message-hint" className="text-xs text-untamed-white-muted/60 px-1 -mt-2">
+                {message.length > 0 && messageTooShort
+                  ? `A little more detail, please: at least ${MIN_MESSAGE_LENGTH} characters.`
+                  : 'Tell us what you need and we will reply by email.'}
+              </p>
+
               {error && (
-                <p className="text-red-400 text-sm px-1">{error}</p>
+                <p role="alert" className="text-red-400 text-sm px-1">{error}</p>
               )}
 
               {/* Submit */}
               <button
                 type="submit"
-                disabled={loading || !name || !email || message.length < 10}
+                disabled={loading || !name.trim() || !email.trim() || messageTooShort}
                 className="w-full flex items-center justify-center gap-2 py-3.5 rounded-full font-bold text-untamed-black uppercase tracking-wider transition-all duration-300 hover:scale-[1.02] hover:shadow-lg disabled:opacity-50 disabled:cursor-not-allowed bg-gradient-to-r from-[#FFD700] to-[#FFA500]"
                 style={{ boxShadow: '0 0 20px rgba(255, 215, 0, 0.2)' }}
               >
                 {loading ? (
-                  <Loader2 className="w-5 h-5 animate-spin" />
+                  <Loader2 className="w-5 h-5 animate-spin" aria-label="Sending" />
                 ) : (
                   <>
                     <Send className="w-5 h-5" />

@@ -195,7 +195,9 @@ function InquiryModal({
                 </p>
               </div>
               <button
+                type="button"
                 onClick={onClose}
+                aria-label="Close"
                 className="shrink-0 w-10 h-10 rounded-xl flex items-center justify-center text-muted-foreground hover:text-white hover:bg-untamed-black-light transition-colors"
               >
                 <X className="w-5 h-5" />

@@ -142,4 +142,11 @@ export const RATE_LIMITS = {
    * script from filling the analytics tables.
    */
   trackingPerIp: { bucket: 'tracking:ip', limit: 1200, windowSeconds: HOUR },
+  /**
+   * Store-locator place searches from one visitor IP. Each one is a request to
+   * a free public lookup service that blocks heavy users, so a script must not
+   * be able to spend the site's allowance. Past the limit the list still
+   * loads; only the "closest to you" ordering is skipped.
+   */
+  locationSearchPerIp: { bucket: 'locator-search:ip', limit: 30, windowSeconds: 10 * 60 },
 } satisfies Record<string, RateLimit>
