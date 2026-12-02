@@ -370,7 +370,15 @@ export async function triggerMediaConvertForAsset(
     return { ok: true, jobId }
   } catch (err) {
     console.error('[mediaconvert] CreateJob failed', err instanceof Error ? err.message : err)
-    await releaseJobClaim(input.assetId, marker)
+    // Only a definite refusal (AWS answered 4xx: no job was made) gives the
+    // video back at once. A lost answer, a timeout or a 5xx may mean the job
+    // was accepted: the claim is kept, so nothing starts a second one while
+    // it is fresh, and once it is stale the scheduled job looks for the
+    // finished files before trying again.
+    const status = (err as { $metadata?: { httpStatusCode?: number } } | null)?.$metadata?.httpStatusCode
+    if (typeof status === 'number' && status >= 400 && status < 500) {
+      await releaseJobClaim(input.assetId, marker)
+    }
     return {
       ok: false,
       reason: err instanceof Error ? err.message : 'create_job_failed',
@@ -631,8 +639,16 @@ export async function reconcileStuckVideoAssets(
     // An 'uploaded' asset never got a job (e.g. trigger failed) -- try to
     // (re)submit it before reconciling. reconcile still works because outputs
     // may already exist from a prior manual run.
-    // So did a row whose claim was abandoned before a job existed.
+    // So did a row whose claim was abandoned before a job existed, unless the
+    // job was in fact accepted and has made its files: then those are adopted.
     const abandonedClaim = asset.processing_status === 'processing' && isStaleJobClaim(asset.mediaconvert_job_id)
+    if (abandonedClaim) {
+      const adopted = await reconcileVideoAsset(asset)
+      if (adopted.status === 'ready') {
+        ready++
+        continue
+      }
+    }
     if ((asset.processing_status === 'uploaded' && !asset.mediaconvert_job_id) || abandonedClaim) {
       await triggerMediaConvertForAsset({
         assetId: asset.id,
