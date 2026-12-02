@@ -370,6 +370,110 @@ async function isUnderYearlyReferralCap(
   return count < CAPS.REFERRAL_CREDITS_PER_YEAR
 }
 
+/** Tell staff a referral could not be settled. Never throws. */
+async function reportReferralFailure(scope: string, err: unknown, context: Record<string, unknown> = {}) {
+  try {
+    // Loaded on demand: alerts send email, and the email path imports this module.
+    const { reportError } = await import('@/lib/ops/alerts')
+    await reportError(scope, err, context)
+  } catch {
+    console.error(`[${scope}] failed:`, err instanceof Error ? err.message : err)
+  }
+}
+
+const SIGNUP_CREDIT_DESCRIPTION = 'A friend joined the pack through your link'
+const PURCHASE_CREDIT_DESCRIPTION = 'A friend you referred made their first purchase'
+
+/** PGRST202: function not in the schema cache; 42883: undefined function. */
+function isMissingFunction(error: { code?: string }): boolean {
+  return error.code === 'PGRST202' || error.code === '42883'
+}
+
+function warnSettleMissing(fn: string) {
+  console.warn(
+    `[referral] ${fn} is missing; apply supabase/migrations/00051_referral_credits_atomic.sql. ` +
+      'Using the step-by-step fallback, which can leave a referral recorded but unpaid if it stops partway.'
+  )
+}
+
+interface ResolvedReferrer {
+  id: string
+  loyalty_member_id: string
+}
+
+/** The pre-00051 signup settlement: separate writes, kept only until the migration is applied. */
+async function settleSignupInSteps(supabase: SupabaseClient, referrer: ResolvedReferrer, normalizedEmail: string) {
+  const recorded = await recordReferralEventOnce(supabase, {
+    participant_id: referrer.id,
+    event_type: 'consumer_signup',
+    referred_email: normalizedEmail,
+  })
+  if (!recorded) return
+
+  await incrementReferralCounter(supabase, referrer.id, 'consumer_signups')
+
+  await supabase
+    .from('referral_invites')
+    .update({ status: 'converted', converted_at: new Date().toISOString() })
+    .eq('participant_id', referrer.id)
+    .eq('referred_email', normalizedEmail)
+    .eq('invite_type', 'consumer')
+    .neq('status', 'converted')
+
+  await creditReferrerWithinYearlyCap(
+    supabase,
+    referrer.loyalty_member_id,
+    POINTS.REFERRAL_SIGNUP,
+    'referral_signup',
+    SIGNUP_CREDIT_DESCRIPTION
+  )
+}
+
+/** The pre-00051 conversion settlement: separate writes, kept only until the migration is applied. */
+async function settleConversionInSteps(
+  supabase: SupabaseClient,
+  accelPaySaleId: number,
+  referrer: ResolvedReferrer,
+  orderId: string,
+  buyerEmail: string | null,
+  isSelfReferral: boolean,
+  isFirstPurchase: boolean
+) {
+  const { data: claimed } = await supabase
+    .from('loyalty_order_attributions')
+    .update({ conversion_credited: true })
+    .eq('accelpay_sale_id', accelPaySaleId)
+    .eq('conversion_credited', false)
+    .select('id')
+    .maybeSingle()
+  if (!claimed) return
+
+  const recorded = await recordReferralEventOnce(supabase, {
+    participant_id: referrer.id,
+    event_type: 'paid_conversion',
+    referred_email: buyerEmail,
+    metadata: {
+      accelpay_sale_id: accelPaySaleId,
+      loyalty_order_id: orderId,
+      self_referral: isSelfReferral,
+    },
+  })
+  if (!recorded) return
+  if (isSelfReferral) return
+
+  await incrementReferralCounter(supabase, referrer.id, 'paid_conversions')
+
+  if (isFirstPurchase) {
+    await creditReferrerWithinYearlyCap(
+      supabase,
+      referrer.loyalty_member_id,
+      POINTS.REFERRAL_FIRST_PURCHASE,
+      'referral_purchase',
+      PURCHASE_CREDIT_DESCRIPTION
+    )
+  }
+}
+
 /**
  * Credit a referrer when a referred consumer signs up. Resolves the referral
  * code, increments the participant's consumer signups, logs the event, marks
@@ -430,37 +534,31 @@ export async function creditConsumerReferral(
       return
     }
 
-    // The event goes in first: if another request already recorded this
-    // signup, stop here, so the counter and the points can't be given twice.
-    const recorded = await recordReferralEventOnce(supabase, {
-      participant_id: referrer.id,
-      event_type: 'consumer_signup',
-      referred_email: normalizedEmail,
-    })
-    if (!recorded) return
-
-    await incrementReferralCounter(supabase, referrer.id, 'consumer_signups')
-
-    await supabase
-      .from('referral_invites')
-      .update({ status: 'converted', converted_at: new Date().toISOString() })
-      .eq('participant_id', referrer.id)
-      .eq('referred_email', normalizedEmail)
-      .eq('invite_type', 'consumer')
-      .neq('status', 'converted')
-
     // Program Rules: at most CAPS.REFERRAL_CREDITS_PER_YEAR friends rewarded
     // per referrer per calendar year. Past the cap the signup is still
-    // tracked above; it just earns no points.
-    await creditReferrerWithinYearlyCap(
-      supabase,
-      referrer.loyalty_member_id,
-      POINTS.REFERRAL_SIGNUP,
-      'referral_signup',
-      'A friend joined the pack through your link'
-    )
-  } catch {
-    // Referral crediting is best-effort; never throw to the caller.
+    // tracked; it just earns no points.
+    //
+    // One database call records the signup, bumps the counter, marks the
+    // invite converted and adds the points, all or nothing (migration 00051).
+    // Done as separate writes, a stop after the first left the signup marked
+    // as handled with no points, for good.
+    const settled = await supabase.rpc('referral_settle_signup', {
+      p_participant_id: referrer.id,
+      p_referred_email: normalizedEmail,
+      p_points: POINTS.REFERRAL_SIGNUP,
+      p_cap: CAPS.REFERRAL_CREDITS_PER_YEAR,
+      p_description: SIGNUP_CREDIT_DESCRIPTION,
+    })
+    if (!settled.error) return
+    if (!isMissingFunction(settled.error)) {
+      throw new Error(`referral signup not settled: ${settled.error.message}`)
+    }
+    warnSettleMissing('referral_settle_signup')
+    await settleSignupInSteps(supabase, referrer, normalizedEmail)
+  } catch (err) {
+    // Referral crediting must never fail the signup it accompanies, but a
+    // referrer missing a reward should not be invisible either.
+    await reportReferralFailure('referral/signup', err)
   }
 }
 
@@ -504,16 +602,6 @@ export async function creditPaidConversion(
 
     const referrer = await resolveReferralCode(supabase, refCode)
     if (!referrer) return
-
-    // Atomic claim -- only one caller wins, guaranteeing once-per-sale.
-    const { data: claimed } = await supabase
-      .from('loyalty_order_attributions')
-      .update({ conversion_credited: true })
-      .eq('accelpay_sale_id', accelPaySaleId)
-      .eq('conversion_credited', false)
-      .select('id')
-      .maybeSingle()
-    if (!claimed) return
 
     const buyerEmail = (order.email as string | null)?.toLowerCase().trim() || null
     // Compare mailboxes, not strings: name+1@x reaches name@x's inbox.
@@ -563,39 +651,32 @@ export async function creditPaidConversion(
       isFirstPurchase = !priorPurchase && !earlierOrder
     }
 
-    // Always log the conversion event (for tracking), even for self-referrals.
-    // One per sale: if it is already there, this sale was handled.
-    const recorded = await recordReferralEventOnce(supabase, {
-      participant_id: referrer.id,
-      event_type: 'paid_conversion',
-      referred_email: buyerEmail,
-      metadata: {
-        accelpay_sale_id: accelPaySaleId,
-        loyalty_order_id: order.id,
-        self_referral: isSelfReferral,
-      },
+    // One database call claims the sale, logs the conversion (always, even
+    // for a self-referral), bumps the counter and, for a friend's first
+    // purchase, adds the points within the yearly cap: all or nothing
+    // (migration 00051). The claim used to be written first on its own, so a
+    // stop right after it meant the sale was never credited and never retried.
+    const settled = await supabase.rpc('referral_settle_conversion', {
+      p_sale_id: accelPaySaleId,
+      p_participant_id: referrer.id,
+      p_order_id: order.id,
+      p_buyer_email: buyerEmail,
+      p_self_referral: isSelfReferral,
+      p_first_purchase: isFirstPurchase,
+      p_points: POINTS.REFERRAL_FIRST_PURCHASE,
+      p_cap: CAPS.REFERRAL_CREDITS_PER_YEAR,
+      p_description: PURCHASE_CREDIT_DESCRIPTION,
     })
-    if (!recorded) return
-
-    // Self-referrals are tracked but earn no referral reward points.
-    if (isSelfReferral) return
-
-    await incrementReferralCounter(supabase, referrer.id, 'paid_conversions')
-
-    // The Program Rules (src/app/rewards/rules/page.tsx) cap the first-purchase
-    // bonus at the same CAPS.REFERRAL_CREDITS_PER_YEAR friends per calendar
-    // year, listed separately from the signup reward, so it is counted on its
-    // own ledger type.
-    if (isFirstPurchase) {
-      await creditReferrerWithinYearlyCap(
-        supabase,
-        referrer.loyalty_member_id,
-        POINTS.REFERRAL_FIRST_PURCHASE,
-        'referral_purchase',
-        'A friend you referred made their first purchase'
-      )
+    if (!settled.error) return
+    if (!isMissingFunction(settled.error)) {
+      throw new Error(`referral conversion not settled: ${settled.error.message}`)
     }
-  } catch {
-    // Paid-conversion crediting is best-effort; never throw to the caller.
+    warnSettleMissing('referral_settle_conversion')
+    await settleConversionInSteps(supabase, accelPaySaleId, referrer, order.id as string, buyerEmail, isSelfReferral, isFirstPurchase)
+  } catch (err) {
+    // Never fails the order it accompanies; nothing was written, so the next
+    // run for this sale (the webhook, the buyer's browser or the reconcile
+    // job) settles it. A person is told in case it keeps failing.
+    await reportReferralFailure('referral/conversion', err, { accelPaySaleId })
   }
 }

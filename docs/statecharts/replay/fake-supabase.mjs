@@ -74,16 +74,44 @@ class Query {
     for (const name of list.split(',').map((c) => c.trim()).filter(Boolean)) out[name] = row[name] ?? null
     return out
   }
-  /** `a.ilike.%x%,b.eq.y`: any one condition matching keeps the row. */
+  /**
+   * `a.ilike.%x%,b.eq.y`: any one condition matching keeps the row. Values may be double-quoted
+   * (so they can hold commas), with `\` escaping the next character; in a pattern `%` and `*` match
+   * any run of characters and `_` exactly one, as PostgREST reads them.
+   */
   or(filter) {
-    const tests = String(filter).split(',').map((part) => {
+    const parts = []
+    let current = ''
+    let quoted = false
+    for (let i = 0; i < String(filter).length; i++) {
+      const ch = filter[i]
+      if (ch === '\\' && quoted) { current += ch + (filter[++i] ?? ''); continue }
+      if (ch === '"') quoted = !quoted
+      if (ch === ',' && !quoted) { parts.push(current); current = '' } else current += ch
+    }
+    if (current) parts.push(current)
+
+    const unquote = (raw) => (raw.startsWith('"') && raw.endsWith('"') ? raw.slice(1, -1).replace(/\\(["\\])/g, '$1') : raw)
+    const pattern = (raw) => {
+      let source = ''
+      const text = unquote(raw)
+      for (let i = 0; i < text.length; i++) {
+        const ch = text[i]
+        if (ch === '\\') { source += (text[++i] ?? '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); continue }
+        if (ch === '%' || ch === '*') source += '.*'
+        else if (ch === '_') source += '.'
+        else source += ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      }
+      return new RegExp(`^${source}$`, 'i')
+    }
+    const tests = parts.map((part) => {
       const [column, op, ...rest] = part.split('.')
       const value = rest.join('.')
-      if (op === 'ilike') {
-        const needle = value.replace(/^%|%$/g, '').toLowerCase()
-        return (r) => String(r[column] ?? '').toLowerCase().includes(needle)
+      if (op === 'ilike' || op === 'like') {
+        const re = pattern(value)
+        return (r) => re.test(String(r[column] ?? ''))
       }
-      if (op === 'eq') return (r) => String(r[column] ?? '') === value.replace(/^"|"$/g, '')
+      if (op === 'eq') return (r) => String(r[column] ?? '') === unquote(value)
       throw new Error(`fake db: unsupported or() condition ${part}`)
     })
     this.filters.push((r) => tests.some((t) => t(r)))
