@@ -11,7 +11,8 @@ const SUBJECTS = ['general', 'partnership', 'media', 'distribution', 'support', 
 
 const contactSchema = z.object({
   name: z.string().min(1, 'Name is required').max(200),
-  email: z.string().max(254, 'Email is too long').email('Valid email is required'),
+  // Main's message for any address it cannot use, including one too long to be real.
+  email: z.string().max(254, 'Valid email is required').email('Valid email is required'),
   subject: z.enum(SUBJECTS),
   message: z.string().min(10, 'Message must be at least 10 characters').max(5000),
   // Honeypot — bots fill this, humans don't see it. Any value is accepted

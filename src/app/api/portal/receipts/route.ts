@@ -267,8 +267,8 @@ export async function POST(request: NextRequest) {
       member.loyaltyMember.id
     )
     if (!underDailyLimit) {
-      // The site's existing wording; a message naming the daily limit is the client's to write.
-      return NextResponse.json({ error: 'Too many submissions. Please try again later.' }, { status: 429 })
+      // Main's own wording on this route; a message naming the daily limit is the client's to write.
+      return NextResponse.json({ error: 'Failed to save receipt' }, { status: 429 })
     }
 
     const admin = createAdminClient()

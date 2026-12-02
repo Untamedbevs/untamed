@@ -19,9 +19,6 @@ interface LocatorResponse {
   originLabel: string | null
 }
 
-/** The page's own message for a list that would not load. */
-const LOAD_FAILED = 'Could not load locations'
-
 export function StoreLocator() {
   const [query, setQuery] = useState('')
   const [loading, setLoading] = useState(true)
@@ -37,19 +34,10 @@ export function StoreLocator() {
   const load = useCallback(async (params: URLSearchParams) => {
     setLoading(true)
     setError('')
-    let res: Response
     try {
-      res = await fetch(`/api/locations?${params.toString()}`)
-    } catch {
-      setError(LOAD_FAILED)
-      setLoading(false)
-      setLocating(false)
-      return
-    }
-    const json = (await res.json().catch(() => null)) as LocatorResponse | null
-    if (!res.ok || !json) {
-      setError(LOAD_FAILED)
-    } else {
+      const res = await fetch(`/api/locations?${params.toString()}`)
+      const json = (await res.json()) as LocatorResponse & { error?: string }
+      if (!res.ok) throw new Error(json.error || 'Could not load locations')
       const locations = json.locations || []
       const origin = json.origin || null
       setData({
@@ -58,9 +46,12 @@ export function StoreLocator() {
         originLabel: json.originLabel || null,
       })
       setSelectedId(pickMostRelevantId(locations, origin))
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not load locations')
+    } finally {
+      setLoading(false)
+      setLocating(false)
     }
-    setLoading(false)
-    setLocating(false)
   }, [])
 
   useEffect(() => {
@@ -137,12 +128,9 @@ export function StoreLocator() {
           <form onSubmit={search} className="flex flex-col sm:flex-row gap-3 max-w-2xl mx-auto">
             <input
               type="text"
-              name="near"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="City or ZIP — Fort Myers, 32803"
-              aria-label="City or ZIP code"
-              maxLength={120}
               className="flex-1 rounded-full border border-untamed-white/15 bg-untamed-black-card px-5 py-3 text-untamed-white placeholder:text-[#666] focus:outline-none focus:border-[#9B30FF]"
             />
             <button
@@ -165,11 +153,7 @@ export function StoreLocator() {
               Closest buy and try spots near {data.originLabel}
             </p>
           )}
-          {error && (
-            <p role="alert" className="mt-3 text-sm text-red-400">
-              {error}
-            </p>
-          )}
+          {error && <p className="mt-3 text-sm text-red-400">{error}</p>}
         </div>
       </section>
 
@@ -203,7 +187,7 @@ export function StoreLocator() {
           </div>
 
           <div className="space-y-6 lg:max-h-[520px] lg:overflow-y-auto lg:pr-1">
-            {data.locations.length === 0 && !loading && !error && (
+            {data.locations.length === 0 && !loading && (
               <p className="text-untamed-white-muted text-sm">
                 No published locations yet. Check back soon, or carry Untamed in your store.
               </p>

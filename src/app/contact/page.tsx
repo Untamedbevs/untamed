@@ -10,8 +10,6 @@ import {
 } from 'lucide-react'
 import { Navigation } from '@/components/Navigation'
 import { Footer } from '@/components/Footer'
-import { postForm } from '@/lib/forms/post-form'
-
 
 const SUBJECTS = [
   { value: 'general', label: 'General Inquiry', icon: MessageCircle },
@@ -37,14 +35,34 @@ export default function ContactPage() {
     setLoading(true)
     setError('')
 
-    const result = await postForm(
-      '/api/contact',
-      { name, email, subject, message, website: honeypot },
-      { fallbackError: 'Failed to submit', offlineError: 'Something went wrong' }
-    )
-    if (result.ok) setSubmitted(true)
-    else setError(result.error)
-    setLoading(false)
+    try {
+      const res = await fetch('/api/contact', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name,
+          email,
+          subject,
+          message,
+          website: honeypot,
+        }),
+      })
+
+      if (!res.ok) {
+        const data = await res.json()
+        throw new Error(data.error || 'Failed to submit')
+      }
+      // Only the route's own success answer counts (a 200 page from a proxy or
+      // a sign-in wall is not a submission).
+      const sent = await res.json().catch(() => null)
+      if (sent?.success !== true) throw new Error('Failed to submit')
+
+      setSubmitted(true)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Something went wrong')
+    } finally {
+      setLoading(false)
+    }
   }
 
   return (

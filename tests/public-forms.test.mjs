@@ -8,7 +8,6 @@ import path from 'node:path'
 
 const root = path.resolve(import.meta.dirname, '..')
 
-const { postForm, formErrorMessage } = await import('@/lib/forms/post-form')
 const { resetLocalRateLimits } = await import('@/lib/security/rate-limit')
 const locations = await import('@/app/api/locations/route')
 const creators = await import('@/app/api/influencers/apply/route')
@@ -38,33 +37,43 @@ async function withFetch(impl, fn) {
 // What a visitor is told when a form can't be sent
 // ---------------------------------------------------------------------------
 
-// The words each form has always used. The helper adds none of its own.
-const WORDS = { fallbackError: 'Failed to submit', offlineError: 'Something went wrong' }
+// Final check, item 7: each form keeps main's own submit code and wording, and counts only the
+// route's own success answer. (The forms are client components the test loader cannot run, so
+// their source is checked; the routes are run.)
+const FORMS = [
+  ['src/app/contact/page.tsx', 'success', 'Failed to submit', 'Something went wrong'],
+  ['src/components/referral/DistributorLeadForm.tsx', 'success', 'Failed to submit', 'Something went wrong'],
+  ['src/components/influencers/ApplyForm.tsx', 'success', 'Failed to submit', 'Something went wrong'],
+  ['src/components/EmailSignupForm.tsx', 'ok', 'Something went wrong. Please try again.', 'Something went wrong. Please try again.'],
+]
 
-test('a dropped connection shows the form\'s own message, never the browser\'s error text', async () => {
-  const result = await postForm('/api/contact', {}, WORDS, async () => { throw new TypeError('Failed to fetch') })
-  assert.deepEqual(result, { ok: false, status: 0, error: 'Something went wrong' })
-  const single = await postForm('/api/email/subscribe', {}, { fallbackError: 'Something went wrong. Please try again.' }, async () => { throw new TypeError('Load failed') })
-  assert.equal(single.error, 'Something went wrong. Please try again.')
+test('final check 7: each form shows what main showed, and a 200 that is not its success answer is not a success', () => {
+  for (const [file, key, fallback, caught] of FORMS) {
+    const source = readFileSync(path.join(root, file), 'utf8')
+    assert.doesNotMatch(source, /postForm/, `${file}: main's own submit code`)
+    assert.ok(source.includes(`err instanceof Error ? err.message : '${caught}'`), `${file}: main's message when it fails`)
+    const check = source.indexOf(`?.${key} !== true) throw new Error('${fallback}')`)
+    assert.ok(check > 0, `${file}: needs the route's own success answer`)
+    const success = source.indexOf(key === 'ok' ? 'setSentTo(' : 'setSubmitted(true)', check)
+    assert.ok(success > check, `${file}: checked before it says it was sent`)
+  }
 })
 
-test('an error page that is not JSON (a gateway timeout) shows the form\'s own message, not "Unexpected token <"', async () => {
-  const html = new Response('<html>504</html>', { status: 504, headers: { 'content-type': 'text/html' } })
-  const result = await postForm('/api/contact', {}, WORDS, async () => html)
-  assert.deepEqual(result, { ok: false, status: 504, error: 'Failed to submit' })
+test('final check 7: an email address that is too long gets main\'s message, not new wording', async () => {
+  resetWorld({ tables: { contact_submissions: [] } })
+  const response = await contact.POST(new Request('https://site.test/api/contact', {
+    method: 'POST', headers: { 'content-type': 'application/json', 'x-real-ip': '198.51.100.40' },
+    body: JSON.stringify({ name: 'Pat', email: `${'a'.repeat(250)}@example.com`, subject: 'general', message: 'Hello there, a long enough message.' }),
+  }))
+  assert.equal(response.status, 400)
+  assert.deepEqual(await response.json(), { error: 'Valid email is required' })
 })
 
-test('the server\'s own message is shown when it sends one, and success carries the answer', async () => {
-  const refused = await postForm('/x', {}, WORDS, async () => json({ error: 'Valid email is required' }, 400))
-  assert.deepEqual(refused, { ok: false, status: 400, error: 'Valid email is required' })
-  const sent = await postForm('/x', { a: 1 }, WORDS, async (url, init) => {
-    assert.equal(init.method, 'POST')
-    assert.equal(init.body, '{"a":1}')
-    return json({ success: true })
-  })
-  assert.deepEqual(sent, { ok: true, status: 200, data: { success: true } })
-  assert.equal(formErrorMessage({ error: '   ' }, 'Failed to submit'), 'Failed to submit')
-  assert.equal(formErrorMessage(null, 'Custom'), 'Custom')
+test('final check 7: the store locator is main\'s own, word for word', () => {
+  const source = readFileSync(path.join(root, 'src/components/locations/StoreLocator.tsx'), 'utf8')
+  assert.ok(source.includes("if (!res.ok) throw new Error(json.error || 'Could not load locations')"))
+  assert.ok(source.includes("setError(err instanceof Error ? err.message : 'Could not load locations')"))
+  assert.doesNotMatch(source, /LOAD_FAILED|originNotice|setNotice/)
 })
 
 // ---------------------------------------------------------------------------

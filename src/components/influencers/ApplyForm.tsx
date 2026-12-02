@@ -16,7 +16,6 @@ import {
 } from 'lucide-react'
 import { useTracking } from '@/components/TrackingProvider'
 import { trackLead } from '@/lib/tracking/meta-pixel'
-import { postForm } from '@/lib/forms/post-form'
 import {
   COMPENSATION_LABELS,
   COMPENSATION_PREFS,
@@ -80,46 +79,52 @@ export function ApplyForm() {
     const eventId = crypto.randomUUID()
     const attribution = getAttribution()
 
-    const result = await postForm(
-      '/api/influencers/apply',
-      {
-        name,
-        email,
-        phone: phone || undefined,
-        location: location || undefined,
-        primaryPlatform,
-        handle: cleanHandle(handle),
-        profileUrl,
-        otherHandles: otherHandles || undefined,
-        followerTier,
-        contentFocus,
-        compensation,
-        contentLink: contentLink || undefined,
-        message: message || undefined,
-        is21,
-        audienceIs21,
-        website: honeypot,
-        event_id: eventId,
-        fbp: readCookie('_fbp'),
-        fbc: readCookie('_fbc'),
-        ...attribution,
-      },
-      { fallbackError: 'Failed to submit', offlineError: 'Something went wrong' }
-    )
-    if (!result.ok) {
-      setError(result.error)
-      setLoading(false)
-      return
-    }
+    try {
+      const res = await fetch('/api/influencers/apply', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name,
+          email,
+          phone: phone || undefined,
+          location: location || undefined,
+          primaryPlatform,
+          handle: cleanHandle(handle),
+          profileUrl,
+          otherHandles: otherHandles || undefined,
+          followerTier,
+          contentFocus,
+          compensation,
+          contentLink: contentLink || undefined,
+          message: message || undefined,
+          is21,
+          audienceIs21,
+          website: honeypot,
+          event_id: eventId,
+          fbp: readCookie('_fbp'),
+          fbc: readCookie('_fbc'),
+          ...attribution,
+        }),
+      })
 
-    trackLead({
-      eventID: eventId,
-      content_name: cleanHandle(handle) || name,
-      content_category: `influencer_${primaryPlatform}`,
-    })
-    trackEvent('form_complete', { form: 'influencer_apply', event_id: eventId })
-    setSubmitted(true)
-    setLoading(false)
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(data.error || 'Failed to submit')
+      // Only the route's own success answer counts (a 200 page from a proxy or
+      // a sign-in wall is not a submission).
+      if (data?.success !== true) throw new Error('Failed to submit')
+
+      trackLead({
+        eventID: eventId,
+        content_name: cleanHandle(handle) || name,
+        content_category: `influencer_${primaryPlatform}`,
+      })
+      trackEvent('form_complete', { form: 'influencer_apply', event_id: eventId })
+      setSubmitted(true)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Something went wrong')
+    } finally {
+      setLoading(false)
+    }
   }
 
   if (submitted) {

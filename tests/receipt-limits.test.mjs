@@ -64,8 +64,8 @@ test('the fifth receipt in a day is refused with a clear message', () => withEnv
   for (let i = 0; i < CAPS.RECEIPTS_PER_DAY; i++) assert.equal((await submit({ assets: [{ s3Key: key(`r${i}.jpg`) }] })).status, 200, `receipt ${i + 1}`)
   const fifth = await submit({ assets: [{ s3Key: key('r5.jpg') }] })
   assert.equal(fifth.status, 429)
-  // R9: an existing message of the site's (the contact form's); new wording is the client's call.
-  assert.equal((await fifth.json()).error, 'Too many submissions. Please try again later.')
+  // Final check 7: the message main's receipt route already used; new wording is the client's call.
+  assert.equal((await fifth.json()).error, 'Failed to save receipt')
   assert.equal(db.tables.loyalty_receipts.length, CAPS.RECEIPTS_PER_DAY)
 }))
 
@@ -182,11 +182,11 @@ test('one receipt can never be approved for more than the bound, and rejecting a
   assert.equal(balance(db), 0)
 })
 
-test('R9: too many uploads in a row gets an existing message of the site\'s, not new wording', () => withEnv(ENV, async () => {
+test('final check 7: too many uploads in a row gets the upload route\'s own message from main', () => withEnv(ENV, async () => {
   const db = memberSetup()
   db.functions.rate_limit_take = (fake, args) => args.p_bucket !== 'upload:presigned'
   const presigned = await import('@/app/api/portal/upload/presigned/route')
   const response = await presigned.POST(jsonRequest('https://site.test/api/portal/upload/presigned', { body: { filename: 'r.jpg', contentType: 'image/jpeg', folder: 'receipts/uploads', size: 1000 } }))
   assert.equal(response.status, 429)
-  assert.equal((await response.json()).error, 'Too many submissions. Please try again later.')
+  assert.equal((await response.json()).error, 'Failed to get upload URL')
 }))

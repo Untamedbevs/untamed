@@ -14,7 +14,6 @@ import type { DistributorBusinessType, VolumeInterest } from '@/lib/referral/typ
 import { useTracking } from '@/components/TrackingProvider'
 import { EmailOptInCheckbox, emailOptInPayload } from '@/components/EmailSignupForm'
 import { trackLead } from '@/lib/tracking/meta-pixel'
-import { postForm } from '@/lib/forms/post-form'
 
 interface DistributorLeadFormProps {
   referrerName?: string | null
@@ -61,41 +60,50 @@ export function DistributorLeadForm({ referrerName, onSuccess, defaultBusinessTy
     const eventId = crypto.randomUUID()
     const attribution = getAttribution()
 
-    const result = await postForm(
-      '/api/distributor/lead',
-      {
-        businessName,
-        contactName,
-        email,
-        phone: phone || undefined,
-        location: location || undefined,
-        businessType,
-        volumeInterest: volumeInterest || undefined,
-        message: message || undefined,
-        // Separate trade-updates opt-in; starts a double opt-in when ticked.
-        emailSignup: emailOptInPayload(emailOptIn),
-        ref: ref || undefined,
-        event_id: eventId,
-        fbp: readCookie('_fbp'),
-        fbc: readCookie('_fbc'),
-        ...attribution,
-      },
-      { fallbackError: 'Failed to submit', offlineError: 'Something went wrong' }
-    )
-    if (!result.ok) {
-      setError(result.error)
-      setLoading(false)
-      return
-    }
+    try {
+      const res = await fetch('/api/distributor/lead', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          businessName,
+          contactName,
+          email,
+          phone: phone || undefined,
+          location: location || undefined,
+          businessType,
+          volumeInterest: volumeInterest || undefined,
+          message: message || undefined,
+          // Separate trade-updates opt-in; starts a double opt-in when ticked.
+          emailSignup: emailOptInPayload(emailOptIn),
+          ref: ref || undefined,
+          event_id: eventId,
+          fbp: readCookie('_fbp'),
+          fbc: readCookie('_fbc'),
+          ...attribution,
+        }),
+      })
 
-    trackLead({
-      eventID: eventId,
-      content_name: businessName,
-      content_category: businessType,
-    })
-    trackEvent('form_complete', { form: 'distributor_lead', event_id: eventId })
-    setSubmitted(true)
-    setLoading(false)
+      if (!res.ok) {
+        const data = await res.json()
+        throw new Error(data.error || 'Failed to submit')
+      }
+      // Only the route's own success answer counts (a 200 page from a proxy or
+      // a sign-in wall is not a submission).
+      const sent = await res.json().catch(() => null)
+      if (sent?.success !== true) throw new Error('Failed to submit')
+
+      trackLead({
+        eventID: eventId,
+        content_name: businessName,
+        content_category: businessType,
+      })
+      trackEvent('form_complete', { form: 'distributor_lead', event_id: eventId })
+      setSubmitted(true)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Something went wrong')
+    } finally {
+      setLoading(false)
+    }
   }
 
   if (submitted) {
