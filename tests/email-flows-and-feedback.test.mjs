@@ -199,6 +199,30 @@ test('a soft bounce is recorded but does not suppress; delivery, opens and click
   assert.ok(db.tables.email_webhook_events.every((e) => e.processed))
 }))
 
+test('R13: an event for an email not logged yet is left unapplied and SNS is asked to send it again', () => withEnv(SES_ENV, async () => {
+  const db = sesSetup()
+  let logged = false
+  db.functions.email_apply_delivery_event = (fake, args) => { db.events.push(args); return logged ? 1 : 0 }
+  const fresh = { ...mail, timestamp: new Date(Date.now() - 5_000).toISOString() }
+  const message = envelope({ eventType: 'Open', mail: fresh, open: { timestamp: new Date().toISOString() } })
+  const early = await quiet(() => deliver(message))
+  assert.equal(early.status, 500, 'the send was accepted, its log row is not written yet')
+  assert.deepEqual(db.tables.email_webhook_events.map((e) => e.processed), [false])
+  assert.equal(db.alerts.length, 0, 'an expected race, not an error for staff')
+
+  logged = true
+  assert.equal((await deliver(message)).status, 200)
+  assert.deepEqual(db.tables.email_webhook_events.map((e) => e.processed), [true], 'the retry applied it')
+
+  // One for an email this site never logged (long ago, or not ours) is kept and not retried forever.
+  logged = false
+  const stale = envelope({ eventType: 'Open', mail: { ...mail, timestamp: '2026-11-01T00:00:00Z' }, open: { timestamp: '2026-11-01T01:00:00Z' } })
+  assert.equal((await deliver(stale)).status, 200)
+  const kept = db.tables.email_webhook_events.at(-1)
+  assert.equal(kept.processed, true)
+  assert.match(kept.error, /no logged email/)
+}))
+
 test('the same notification delivered twice is applied once', () => withEnv(SES_ENV, async () => {
   const db = sesSetup()
   const message = envelope({ eventType: 'Open', mail, open: { timestamp: '2026-12-01T12:00:00Z' } })

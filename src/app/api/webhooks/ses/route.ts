@@ -45,6 +45,8 @@ interface SesNotification {
   eventType?: string
   mail?: {
     messageId?: string
+    /** When SES accepted the email. */
+    timestamp?: string
     destination?: string[]
     source?: string
   }
@@ -120,7 +122,18 @@ async function finishEvent(admin: Admin, id: string | null, processed: boolean, 
   if (result.error) console.error('[SES webhook] could not mark the notification:', result.error.message)
 }
 
-/** Apply one event to the logged message. Throws when the database refuses. */
+/**
+ * How long after sending an event may arrive before its email is logged. The
+ * send is accepted before the log row is written, so an early event finds no
+ * row; SNS is asked to send it again. Past this, no row means there will be
+ * none (an email this site did not log), and the event is kept, not retried.
+ */
+const LOG_GRACE_MS = 15 * 60 * 1000
+
+/**
+ * Apply one event to the logged message. Returns false when no logged email
+ * matched. Throws when the database refuses.
+ */
 async function applyEvent(
   admin: Admin,
   sesMessageId: string | null,
@@ -129,8 +142,8 @@ async function applyEvent(
   at: string | null,
   bounceType: string | null = null
 ) {
-  if (!sesMessageId) return
-  const { error } = await admin.rpc('email_apply_delivery_event', {
+  if (!sesMessageId) return true
+  const { data, error } = await admin.rpc('email_apply_delivery_event', {
     p_ses_message_id: sesMessageId,
     p_recipient: recipient,
     p_event: event,
@@ -138,6 +151,8 @@ async function applyEvent(
     p_bounce_type: bounceType,
   })
   if (error) throw new Error(`could not record ${event}: ${error.message}`)
+  // The function returns how many logged emails it updated.
+  return !(typeof data === 'number' && data === 0)
 }
 
 /**
@@ -165,34 +180,40 @@ async function suppress(email: string, reason: 'hard_bounce' | 'complaint', sesM
   }
 }
 
-async function applyNotification(admin: Admin, notification: SesNotification, eventType: string) {
+/** Applies the notification. Returns false if some event matched no logged email. */
+async function applyNotification(admin: Admin, notification: SesNotification, eventType: string): Promise<boolean> {
   const sesMessageId = notification.mail?.messageId || null
   const everyone = notification.mail?.destination || []
+  let matched = true
+  const apply = async (...args: Parameters<typeof applyEvent> extends [Admin, ...infer Rest] ? Rest : never) => {
+    if (!(await applyEvent(admin, ...args))) matched = false
+  }
 
   if (eventType === 'Bounce' && notification.bounce) {
     const { bounceType, bouncedRecipients, timestamp } = notification.bounce
     const permanent = bounceType === 'Permanent'
     for (const r of bouncedRecipients || []) {
       if (permanent) await suppress(r.emailAddress, 'hard_bounce', sesMessageId, r.diagnosticCode)
-      await applyEvent(admin, sesMessageId, r.emailAddress, permanent ? 'bounce_permanent' : 'bounce_transient', eventTime(timestamp), bounceType || null)
+      await apply(sesMessageId, r.emailAddress, permanent ? 'bounce_permanent' : 'bounce_transient', eventTime(timestamp), bounceType || null)
     }
   } else if (eventType === 'Complaint' && notification.complaint) {
     for (const r of notification.complaint.complainedRecipients || []) {
       await suppress(r.emailAddress, 'complaint', sesMessageId, notification.complaint.complaintFeedbackType)
-      await applyEvent(admin, sesMessageId, r.emailAddress, 'complaint', eventTime(notification.complaint.timestamp))
+      await apply(sesMessageId, r.emailAddress, 'complaint', eventTime(notification.complaint.timestamp))
     }
   } else if (eventType === 'Delivery' && notification.delivery) {
     for (const recipient of notification.delivery.recipients || []) {
-      await applyEvent(admin, sesMessageId, recipient, 'delivery', eventTime(notification.delivery.timestamp))
+      await apply(sesMessageId, recipient, 'delivery', eventTime(notification.delivery.timestamp))
     }
   } else if (eventType === 'Reject') {
-    for (const recipient of everyone) await applyEvent(admin, sesMessageId, recipient, 'reject', null)
+    for (const recipient of everyone) await apply(sesMessageId, recipient, 'reject', null)
   } else if (eventType === 'Open') {
-    for (const recipient of everyone) await applyEvent(admin, sesMessageId, recipient, 'open', eventTime(notification.open?.timestamp))
+    for (const recipient of everyone) await apply(sesMessageId, recipient, 'open', eventTime(notification.open?.timestamp))
   } else if (eventType === 'Click') {
-    for (const recipient of everyone) await applyEvent(admin, sesMessageId, recipient, 'click', eventTime(notification.click?.timestamp))
+    for (const recipient of everyone) await apply(sesMessageId, recipient, 'click', eventTime(notification.click?.timestamp))
   }
   // Send, DeliveryDelay, Rendering Failure and the rest are kept in the audit table only.
+  return matched
 }
 
 export async function POST(request: NextRequest) {
@@ -266,14 +287,26 @@ export async function POST(request: NextRequest) {
     })
     if (recorded.state === 'done') return NextResponse.json({ ok: true, duplicate: true })
 
+    let matched: boolean
     try {
-      await applyNotification(admin, notification, eventType)
+      matched = await applyNotification(admin, notification, eventType)
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
       await finishEvent(admin, recorded.id, false, message.slice(0, 500))
       await reportError('webhooks/ses', err, { eventType })
       // Not 200: SNS delivers it again, and the retry finds the row above.
       return NextResponse.json({ error: 'Could not apply the notification' }, { status: 500 })
+    }
+
+    if (!matched) {
+      const sentAt = Date.parse(notification.mail?.timestamp || '')
+      if (Number.isFinite(sentAt) && Date.now() - sentAt < LOG_GRACE_MS) {
+        // Not applied yet: left unprocessed, and SNS sends it again shortly.
+        await finishEvent(admin, recorded.id, false, 'email not logged yet')
+        return NextResponse.json({ error: 'Not ready' }, { status: 500 })
+      }
+      await finishEvent(admin, recorded.id, true, 'no logged email for this event')
+      return NextResponse.json({ ok: true })
     }
 
     await finishEvent(admin, recorded.id, true, null)
