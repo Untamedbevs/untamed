@@ -34,6 +34,8 @@ export interface Drink {
   priceCents: number
   pricePerCocktailCents: number
   spiritEnergy: string
+  /** Running low: shows a low stock warning wherever the drink is sold. */
+  lowStock?: boolean
 }
 
 export const groupImages = {
@@ -155,6 +157,7 @@ export const drinks: Drink[] = [
     priceCents: 2400,
     pricePerCocktailCents: 300,
     spiritEnergy: 'Commanding edge',
+    lowStock: true,
   },
   {
     slug: 'lioness',

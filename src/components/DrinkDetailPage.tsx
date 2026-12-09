@@ -8,6 +8,7 @@ import { Navigation } from '@/components/Navigation'
 import { Footer } from '@/components/Footer'
 import { AddToCartButton } from '@/components/AddToCartButton'
 import { ProductGallery } from '@/components/ProductGallery'
+import { LowStockBadge } from '@/components/LowStockBadge'
 import { ShippingRates } from '@/components/ShippingRates'
 import { HolidayShippingCallout } from '@/components/holiday/HolidayShippingCallout'
 import { ShippingStates } from '@/components/ShippingStates'
@@ -107,6 +108,12 @@ export function DrinkDetailPage({ drink }: DrinkDetailPageProps) {
                 {/* Add to Cart */}
                 <div className="mt-8">
                   <HolidayShippingCallout />
+                  {drink.lowStock && (
+                    <p className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-sm text-amber-300">
+                      <LowStockBadge />
+                      Almost gone. Order soon to get yours.
+                    </p>
+                  )}
                   <p className="text-untamed-white text-2xl md:text-3xl font-bold mb-4">
                     $24.00 <span className="text-untamed-white-muted text-base font-normal">/ Box</span>
                   </p>

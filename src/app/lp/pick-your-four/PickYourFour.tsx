@@ -33,6 +33,7 @@ import {
   type PackPreset,
 } from '@/lib/shop/packs'
 import { trackLinkAddToCart } from '@/lib/tracking/meta-pixel'
+import { LowStockBadge } from '@/components/LowStockBadge'
 
 const cartKey = (d: Drink) => `${d.bevCartListingId}.${d.bevCartVariantId}`
 const martinisPerBox = (d: Drink) => Math.round(d.priceCents / d.pricePerCocktailCents)
@@ -313,7 +314,7 @@ export function PickYourFour({ siteNav = false }: { siteNav?: boolean }) {
                       onClick={() => add(drink.slug)}
                       disabled={full}
                       className="group relative block w-full"
-                      aria-label={`Add a box of ${drink.name}, ${drink.flavor}`}
+                      aria-label={`Add a box of ${drink.name}, ${drink.flavor}${drink.lowStock ? ', low stock' : ''}`}
                     >
                       <span
                         className="absolute inset-x-0 bottom-0 top-1/4 rounded-full blur-2xl transition-opacity duration-300"
@@ -329,6 +330,9 @@ export function PickYourFour({ siteNav = false }: { siteNav?: boolean }) {
                           className="object-contain drop-shadow-[0_10px_14px_rgba(0,0,0,0.7)] transition-transform duration-200 group-hover:scale-105 group-active:scale-90"
                           unoptimized
                         />
+                        {drink.lowStock && (
+                          <LowStockBadge compact className="absolute bottom-1 left-1/2 -translate-x-1/2" />
+                        )}
                       </span>
                       {qty > 0 && (
                         <motion.span
@@ -916,6 +920,7 @@ function DrinkAbout({
               </h2>
               <p className="mt-1 text-sm font-medium text-white">{drink.flavor}</p>
               <p className="text-xs text-untamed-white-muted">{drink.subtitle}</p>
+              {drink.lowStock && <LowStockBadge compact className="mt-2" />}
             </div>
           </div>
 
