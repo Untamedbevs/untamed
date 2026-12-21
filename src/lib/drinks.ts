@@ -36,6 +36,8 @@ export interface Drink {
   spiritEnergy: string
   /** Running low: shows a low stock warning wherever the drink is sold. */
   lowStock?: boolean
+  /** None left: shown as sold out and cannot be added to the cart anywhere on the site. */
+  outOfStock?: boolean
 }
 
 export const groupImages = {
@@ -157,7 +159,7 @@ export const drinks: Drink[] = [
     priceCents: 2400,
     pricePerCocktailCents: 300,
     spiritEnergy: 'Commanding edge',
-    lowStock: true,
+    outOfStock: true,
   },
   {
     slug: 'lioness',

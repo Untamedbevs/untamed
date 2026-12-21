@@ -5,6 +5,8 @@
  * `boxes` lists drink slugs from lib/drinks, one entry per box.
  */
 
+import { getDrinkBySlug } from '@/lib/drinks'
+
 export const PACK_SIZE = 4
 /** AccelPay minimum order (matches ShippingRates copy). */
 export const MIN_BOXES = 2
@@ -91,6 +93,16 @@ export const SOLO_PACKS: Record<string, PackPreset> = {
 }
 
 export const ALL_PACKS: PackPreset[] = [...MIXED_PACKS, ...Object.values(SOLO_PACKS)]
+
+/** `boxes` without any flavor flagged `outOfStock` in lib/drinks. */
+export function inStockBoxes(boxes: string[]): string[] {
+  return boxes.filter((slug) => !getDrinkBySlug(slug)?.outOfStock)
+}
+
+/** The ready-made fours that can be bought right now: every flavor in them is in stock. */
+export const AVAILABLE_MIXED_PACKS: PackPreset[] = MIXED_PACKS.filter(
+  (p) => inStockBoxes(p.boxes).length === p.boxes.length,
+)
 
 export function getPackBySlug(slug: string | null | undefined): PackPreset | undefined {
   if (!slug) return undefined

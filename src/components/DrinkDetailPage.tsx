@@ -9,6 +9,7 @@ import { Footer } from '@/components/Footer'
 import { AddToCartButton } from '@/components/AddToCartButton'
 import { ProductGallery } from '@/components/ProductGallery'
 import { LowStockBadge } from '@/components/LowStockBadge'
+import { SoldOutBadge } from '@/components/SoldOutBadge'
 import { ShippingRates } from '@/components/ShippingRates'
 import { HolidayShippingCallout } from '@/components/holiday/HolidayShippingCallout'
 import { ShippingStates } from '@/components/ShippingStates'
@@ -108,7 +109,7 @@ export function DrinkDetailPage({ drink }: DrinkDetailPageProps) {
                 {/* Add to Cart */}
                 <div className="mt-8">
                   <HolidayShippingCallout />
-                  {drink.lowStock && (
+                  {!drink.outOfStock && drink.lowStock && (
                     <p className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-sm text-amber-300">
                       <LowStockBadge />
                       Almost gone. Order soon to get yours.
@@ -117,16 +118,34 @@ export function DrinkDetailPage({ drink }: DrinkDetailPageProps) {
                   <p className="text-untamed-white text-2xl md:text-3xl font-bold mb-4">
                     $24.00 <span className="text-untamed-white-muted text-base font-normal">/ Box</span>
                   </p>
-                  <AddToCartButton
-                    listingId={drink.bevCartListingId}
-                    variantId={drink.bevCartVariantId}
-                  />
+                  {drink.outOfStock ? (
+                    <>
+                      <p className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-sm text-untamed-white">
+                        <SoldOutBadge />
+                        {drink.name} is out of stock right now.
+                      </p>
+                      <a
+                        href="/shop"
+                        className="inline-flex items-center gap-2 px-7 py-2.5 border border-untamed-white/20 text-untamed-white font-medium text-sm rounded-full
+                          hover:bg-untamed-white/10 hover:border-untamed-white/40 transition-all duration-300 active:scale-95 uppercase tracking-wider"
+                      >
+                        Shop the other flavors &rarr;
+                      </a>
+                    </>
+                  ) : (
+                    <AddToCartButton
+                      listingId={drink.bevCartListingId}
+                      variantId={drink.bevCartVariantId}
+                    />
+                  )}
                   <p className="text-untamed-white-muted text-sm mt-3">
                     2 martinis per can &bull; $3 per cocktail &bull; 4 cans per box &bull; Ships direct
                   </p>
-                  <p className="text-untamed-white-muted/60 text-xs mt-2">
-                    Minimum order: 2 boxes. Add to cart, then adjust quantity.
-                  </p>
+                  {!drink.outOfStock && (
+                    <p className="text-untamed-white-muted/60 text-xs mt-2">
+                      Minimum order: 2 boxes. Add to cart, then adjust quantity.
+                    </p>
+                  )}
                   <ShippingRates compact accentColor={drink.color} />
                   <ShippingStates compact accentColor={drink.color} />
                 </div>

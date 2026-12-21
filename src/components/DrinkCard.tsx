@@ -6,6 +6,7 @@ import { ArrowRight } from 'lucide-react'
 import type { Drink } from '@/lib/drinks'
 import { siteAssetAbsoluteUrl } from '@/lib/site-assets'
 import { LowStockBadge } from '@/components/LowStockBadge'
+import { SoldOutBadge } from '@/components/SoldOutBadge'
 
 interface DrinkCardProps {
   drink: Drink
@@ -51,7 +52,11 @@ export function DrinkCard({ drink, index }: DrinkCardProps) {
           />
         </div>
 
-        {drink.lowStock && <LowStockBadge compact className="absolute right-3 top-3 z-20" />}
+        {drink.outOfStock ? (
+          <SoldOutBadge compact className="absolute right-3 top-3 z-20" />
+        ) : (
+          drink.lowStock && <LowStockBadge compact className="absolute right-3 top-3 z-20" />
+        )}
 
         {/* Content */}
         <div className="relative z-10 p-6 md:p-8 flex flex-col items-center text-center">

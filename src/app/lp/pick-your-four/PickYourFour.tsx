@@ -24,22 +24,26 @@ import {
   type CartLine,
 } from '@/lib/shop/accelpay'
 import {
+  AVAILABLE_MIXED_PACKS,
   MAX_BOXES,
   MIN_BOXES,
-  MIXED_PACKS,
   PACK_SIZE,
   getPackBySlug,
+  inStockBoxes,
   matchPack,
   type PackPreset,
 } from '@/lib/shop/packs'
 import { trackLinkAddToCart } from '@/lib/tracking/meta-pixel'
 import { LowStockBadge } from '@/components/LowStockBadge'
+import { SoldOutBadge } from '@/components/SoldOutBadge'
 
 const cartKey = (d: Drink) => `${d.bevCartListingId}.${d.bevCartVariantId}`
 const martinisPerBox = (d: Drink) => Math.round(d.priceCents / d.pricePerCocktailCents)
 /** Every box is a 4-pack of cans. */
 const CANS_PER_BOX = 4
 const shortFlavor = (d: Drink) => d.flavor.replace(/ Martini$/, '')
+/** One box of every flavor that is in stock: what the button fills in when nothing is picked. */
+const ONE_OF_EACH = drinks.filter((d) => !d.outOfStock).map((d) => d.slug)
 
 function countBySlug(boxes: string[]): Record<string, number> {
   const counts: Record<string, number> = {}
@@ -84,7 +88,7 @@ export function PickYourFour({ siteNav = false }: { siteNav?: boolean }) {
     const params = new URLSearchParams(window.location.search)
     const preset = getPackBySlug(params.get('mix'))
     if (preset) {
-      setBoxes(preset.boxes)
+      setBoxes(inStockBoxes(preset.boxes))
       return
     }
     // Arrived through the cart-link fallback. The cart loads those boxes
@@ -109,6 +113,7 @@ export function PickYourFour({ siteNav = false }: { siteNav?: boolean }) {
       }
       const picks: string[] = []
       for (const drink of drinks) {
+        if (drink.outOfStock) continue
         for (let i = 0; i < (linked[cartKey(drink)] ?? 0) && picks.length < MAX_BOXES; i++) picks.push(drink.slug)
       }
       setBoxes(picks)
@@ -147,6 +152,7 @@ export function PickYourFour({ siteNav = false }: { siteNav?: boolean }) {
   const box = drinks[0]
 
   function add(slug: string) {
+    if (getDrinkBySlug(slug)?.outOfStock) return
     setJustAdded(0)
     setBoxes((prev) => (prev.length >= MAX_BOXES ? prev : [...prev, slug]))
   }
@@ -164,11 +170,12 @@ export function PickYourFour({ siteNav = false }: { siteNav?: boolean }) {
 
   function applyPreset(preset: PackPreset) {
     setJustAdded(0)
-    setBoxes(preset.boxes)
+    setBoxes(inStockBoxes(preset.boxes))
   }
 
   /** Sends boxes to the side cart. Resolves true once the cart confirms them. */
-  async function sendToCart(list: string[], key: string): Promise<boolean> {
+  async function sendToCart(picked: string[], key: string): Promise<boolean> {
+    const list = inStockBoxes(picked)
     if (list.length < MIN_BOXES || addingKey) return false
     if (isCartBlockedOnLocalhost()) {
       const { port, pathname, search } = window.location
@@ -230,7 +237,7 @@ export function PickYourFour({ siteNav = false }: { siteNav?: boolean }) {
 
   // Never a dead button on arrival: with nothing picked, the button fills the four.
   const ctaEnabled = !addingKey && (count === 0 || canOrder)
-  const onCta = showAdded ? openCart : count === 0 ? () => applyPreset(MIXED_PACKS[0]) : addToCart
+  const onCta = showAdded ? openCart : count === 0 ? () => applyPreset({ slug: 'one-of-each', name: '', pitch: '', boxes: ONE_OF_EACH }) : addToCart
   const ctaClass = ctaEnabled
     ? 'bg-gradient-to-r from-[#FFD700] to-[#FFA500] text-untamed-black hover:brightness-110 active:scale-[0.98]'
     : 'bg-white/10 text-white/40 cursor-not-allowed'
@@ -307,18 +314,23 @@ export function PickYourFour({ siteNav = false }: { siteNav?: boolean }) {
             <div className="grid grid-cols-4 gap-2 sm:gap-5">
               {drinks.map((drink) => {
                 const qty = counts[drink.slug] ?? 0
+                const soldOut = !!drink.outOfStock
                 return (
                   <div key={drink.slug} className="flex min-w-0 flex-col items-center text-center">
                     <button
                       type="button"
                       onClick={() => add(drink.slug)}
-                      disabled={full}
+                      disabled={full || soldOut}
                       className="group relative block w-full"
-                      aria-label={`Add a box of ${drink.name}, ${drink.flavor}${drink.lowStock ? ', low stock' : ''}`}
+                      aria-label={
+                        soldOut
+                          ? `${drink.name}, ${drink.flavor}, sold out`
+                          : `Add a box of ${drink.name}, ${drink.flavor}${drink.lowStock ? ', low stock' : ''}`
+                      }
                     >
                       <span
                         className="absolute inset-x-0 bottom-0 top-1/4 rounded-full blur-2xl transition-opacity duration-300"
-                        style={{ backgroundColor: drink.colorLight, opacity: qty ? 0.45 : 0.14 }}
+                        style={{ backgroundColor: drink.colorLight, opacity: soldOut ? 0.06 : qty ? 0.45 : 0.14 }}
                         aria-hidden="true"
                       />
                       <span className="relative mx-auto block aspect-[2/5] w-[62%] max-w-[4.75rem] lg:max-w-[7rem]">
@@ -327,11 +339,15 @@ export function PickYourFour({ siteNav = false }: { siteNav?: boolean }) {
                           alt=""
                           fill
                           sizes="(min-width: 640px) 96px, 15vw"
-                          className="object-contain drop-shadow-[0_10px_14px_rgba(0,0,0,0.7)] transition-transform duration-200 group-hover:scale-105 group-active:scale-90"
+                          className={`object-contain drop-shadow-[0_10px_14px_rgba(0,0,0,0.7)] transition-transform duration-200 ${
+                            soldOut ? 'opacity-40 grayscale' : 'group-hover:scale-105 group-active:scale-90'
+                          }`}
                           unoptimized
                         />
-                        {drink.lowStock && (
-                          <LowStockBadge compact className="absolute bottom-1 left-1/2 -translate-x-1/2" />
+                        {soldOut ? (
+                          <SoldOutBadge compact className="absolute bottom-1 left-1/2 -translate-x-1/2" />
+                        ) : (
+                          drink.lowStock && <LowStockBadge compact className="absolute bottom-1 left-1/2 -translate-x-1/2" />
                         )}
                       </span>
                       {qty > 0 && (
@@ -359,7 +375,11 @@ export function PickYourFour({ siteNav = false }: { siteNav?: boolean }) {
                       {shortFlavor(drink)}
                     </span>
 
-                    {qty === 0 ? (
+                    {soldOut ? (
+                      <span className="mt-1.5 flex h-10 w-full max-w-[8rem] items-center justify-center rounded-full border border-white/15 font-condensed text-sm font-bold uppercase tracking-wider text-white/40">
+                        Sold out
+                      </span>
+                    ) : qty === 0 ? (
                       <button
                         type="button"
                         onClick={() => add(drink.slug)}
@@ -567,7 +587,7 @@ export function PickYourFour({ siteNav = false }: { siteNav?: boolean }) {
               {promo ? ', shipped free' : ''}. One tap puts all {PACK_SIZE} boxes in your cart.
             </p>
             <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4 lg:gap-5">
-              {MIXED_PACKS.map((pack, index) => {
+              {AVAILABLE_MIXED_PACKS.map((pack, index) => {
                 const packDrinks = pack.boxes.map((slug) => getDrinkBySlug(slug)).filter((d): d is Drink => !!d)
                 const first = packDrinks[0]
                 const last = packDrinks[packDrinks.length - 1]
@@ -920,7 +940,11 @@ function DrinkAbout({
               </h2>
               <p className="mt-1 text-sm font-medium text-white">{drink.flavor}</p>
               <p className="text-xs text-untamed-white-muted">{drink.subtitle}</p>
-              {drink.lowStock && <LowStockBadge compact className="mt-2" />}
+              {drink.outOfStock ? (
+                <SoldOutBadge compact className="mt-2" />
+              ) : (
+                drink.lowStock && <LowStockBadge compact className="mt-2" />
+              )}
             </div>
           </div>
 
@@ -956,13 +980,19 @@ function DrinkAbout({
           <button
             type="button"
             onClick={onAdd}
-            disabled={full}
+            disabled={full || drink.outOfStock}
             className="flex h-12 w-full items-center justify-center gap-2 rounded-full font-condensed text-base font-bold uppercase tracking-wider text-untamed-black transition hover:brightness-110 active:scale-[0.98] disabled:opacity-40"
             style={{ backgroundColor: drink.colorLight }}
           >
-            <Plus className="h-4 w-4" aria-hidden="true" />
-            Add a box &bull; ${(drink.priceCents / 100).toFixed(0)}
-            {qty > 0 ? ` (${qty} picked)` : ''}
+            {drink.outOfStock ? (
+              'Sold out'
+            ) : (
+              <>
+                <Plus className="h-4 w-4" aria-hidden="true" />
+                Add a box &bull; ${(drink.priceCents / 100).toFixed(0)}
+                {qty > 0 ? ` (${qty} picked)` : ''}
+              </>
+            )}
           </button>
         </div>
       </motion.div>
