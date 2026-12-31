@@ -1,21 +1,15 @@
 'use client'
 
 import { Truck, Package } from 'lucide-react'
-import { HOLIDAY_PROMO, isHolidayPromoActive } from '@/lib/promo/holiday'
+import { FREE_SHIPPING } from '@/lib/shop/free-shipping'
 
 interface ShippingRatesProps {
   compact?: boolean
   accentColor?: string
 }
 
+const FREE_AT = FREE_SHIPPING.boxes
 const TIERS: { range: string; price: string; perBox: string | null }[] = [
-  { range: '2–6 boxes', price: '$19.95', perBox: '$3.33–$9.98' },
-  { range: '7–12 boxes', price: '$39.95', perBox: '$3.33–$5.71' },
-  { range: '13+ boxes', price: 'Free', perBox: null },
-]
-
-const FREE_AT = HOLIDAY_PROMO.freeShippingBoxes
-const HOLIDAY_TIERS: typeof TIERS = [
   { range: `2–${FREE_AT - 1} boxes`, price: '$19.95', perBox: `$${(19.95 / (FREE_AT - 1)).toFixed(2)}–$9.98` },
   { range: `${FREE_AT}+ boxes`, price: 'Free', perBox: null },
 ]
@@ -25,11 +19,7 @@ const HOLIDAY_TIERS: typeof TIERS = [
  * decisions about order quantity. Minimum order is 2 boxes.
  */
 export function ShippingRates({ compact = false, accentColor }: ShippingRatesProps) {
-  const holiday = isHolidayPromoActive()
-  const tiers = holiday ? HOLIDAY_TIERS : TIERS
-  const freeNote = holiday
-    ? `Holiday Blast: free shipping on $${HOLIDAY_PROMO.freeShippingThreshold}+ (${FREE_AT}+ boxes), auto-applied in cart`
-    : 'Free shipping on 13+'
+  const freeNote = `Free shipping on $${FREE_SHIPPING.threshold}+ (${FREE_AT}+ boxes), auto-applied in cart`
 
   if (compact) {
     return (
@@ -40,8 +30,8 @@ export function ShippingRates({ compact = false, accentColor }: ShippingRatesPro
             Shipping &bull; 42 states + DC
           </span>
         </div>
-        <div className={`grid grid-cols-1 gap-3 text-sm ${holiday ? 'sm:grid-cols-2' : 'sm:grid-cols-3'}`}>
-          {tiers.map((tier) => (
+        <div className="grid grid-cols-1 gap-3 text-sm sm:grid-cols-2">
+          {TIERS.map((tier) => (
             <div key={tier.range} className="flex flex-col">
               <span className="text-untamed-white font-medium">{tier.range}</span>
               <span className="text-untamed-white-muted text-xs">
@@ -68,7 +58,7 @@ export function ShippingRates({ compact = false, accentColor }: ShippingRatesPro
       </div>
 
       <div className="divide-y divide-card-border">
-        {tiers.map((tier) => (
+        {TIERS.map((tier) => (
           <div key={tier.range} className="px-6 py-4 flex items-center justify-between">
             <div className="flex items-center gap-3">
               <Package className="w-4 h-4 text-untamed-white-muted" />
@@ -86,7 +76,7 @@ export function ShippingRates({ compact = false, accentColor }: ShippingRatesPro
 
       <div className="px-6 py-3 bg-untamed-black-light/30">
         <p className="text-untamed-white-muted text-xs text-center">
-          {holiday ? `${freeNote}, no code needed.` : 'Free shipping on 13+ boxes.'} Each box contains 4 cans (8 cocktails).
+          {freeNote}, no code needed. Each box contains 4 cans (8 cocktails).
         </p>
       </div>
     </div>

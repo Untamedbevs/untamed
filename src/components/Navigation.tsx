@@ -15,8 +15,7 @@ import { drinks } from '@/lib/drinks'
 import { createClient } from '@/lib/supabase/client'
 import { siteAssetAbsoluteUrl } from '@/lib/site-assets'
 import { NavCartButton } from '@/components/NavCartButton'
-import { HolidayPromoBar } from '@/components/holiday/HolidayPromoBar'
-import { isHolidayPromoActive } from '@/lib/promo/holiday'
+import { FreeShippingBar } from '@/components/free-shipping/FreeShippingBar'
 
 type DropdownId = 'drinks' | null
 
@@ -55,16 +54,13 @@ export function Navigation() {
 
   const portalHref = isAuthed ? '/portal' : '/portal/login'
   const portalLabel = isAuthed ? 'My Portal' : 'Sign In'
-  const promoActive = isHolidayPromoActive()
-  // Promo bar is h-9 (2.25rem); fold it into the header offset when shown.
-  const headerOffset = promoActive
-    ? 'calc(var(--site-header-offset) + 2.25rem)'
-    : 'var(--site-header-offset)'
+  // The free-shipping bar is h-9 (2.25rem); fold it into the header offset.
+  const headerOffset = 'calc(var(--site-header-offset) + 2.25rem)'
 
   return (
     <>
       <header className="absolute top-0 left-0 right-0 z-50">
-        {promoActive && <HolidayPromoBar />}
+        <FreeShippingBar />
         <nav>
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
             <div className="flex items-center justify-between h-16 md:h-20">

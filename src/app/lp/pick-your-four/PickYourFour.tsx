@@ -12,7 +12,7 @@ import { ShippingRates } from '@/components/ShippingRates'
 import { ShippingStates, SHIP_CHECK_ID } from '@/components/ShippingStates'
 import { drinks, getDrinkBySlug, type Drink } from '@/lib/drinks'
 import { siteAssetAbsoluteUrl } from '@/lib/site-assets'
-import { HOLIDAY_PROMO, isHolidayPromoActive } from '@/lib/promo/holiday'
+import { FREE_SHIPPING } from '@/lib/shop/free-shipping'
 import {
   addItemsToCart,
   buildItemsCartUrl,
@@ -82,7 +82,6 @@ export function PickYourFour({ siteNav = false }: { siteNav?: boolean }) {
   const [justAdded, setJustAdded] = useState(0)
   const builderRef = useRef<HTMLDivElement>(null)
   const reduceMotion = useReducedMotion()
-  const promo = isHolidayPromoActive()
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search)
@@ -144,11 +143,9 @@ export function PickYourFour({ siteNav = false }: { siteNav?: boolean }) {
   const remaining = Math.max(0, PACK_SIZE - count)
   const canOrder = count >= MIN_BOXES
   const full = count >= MAX_BOXES
-  const freeShipping = promo && count >= HOLIDAY_PROMO.freeShippingBoxes
+  const freeShipping = count >= FREE_SHIPPING.boxes
   const showAdded = justAdded > 0 && count === 0
-  /** The cap after the slots: gold once free shipping (or, off-promo, the minimum order) is reached. */
-  const capOn = promo ? freeShipping : canOrder
-  const capRemaining = promo ? Math.max(0, HOLIDAY_PROMO.freeShippingBoxes - count) : Math.max(0, MIN_BOXES - count)
+  const capRemaining = Math.max(0, FREE_SHIPPING.boxes - count)
   const box = drinks[0]
 
   function add(slug: string) {
@@ -221,8 +218,7 @@ export function PickYourFour({ siteNav = false }: { siteNav?: boolean }) {
 
   const statusLine = (() => {
     if (showAdded) return `${justAdded} boxes are in your cart.`
-    if (count === 0) return promo ? `Pick any ${PACK_SIZE} boxes and shipping is free.` : `Pick any ${PACK_SIZE} boxes to start.`
-    if (!promo) return count < MIN_BOXES ? `Minimum order is ${MIN_BOXES} boxes.` : 'Shipping is calculated at checkout.'
+    if (count === 0) return `Pick any ${PACK_SIZE} boxes and shipping is free.`
     if (freeShipping) return matched ? `${matched.name}. Free shipping unlocked.` : 'Free shipping unlocked.'
     return `${remaining} more ${remaining === 1 ? 'box' : 'boxes'} and shipping is free.`
   })()
@@ -255,7 +251,7 @@ export function PickYourFour({ siteNav = false }: { siteNav?: boolean }) {
       {showAdded ? (
         <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
       ) : (
-        promo && <Truck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+        <Truck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
       )}
       {statusLine}
     </p>
@@ -267,12 +263,10 @@ export function PickYourFour({ siteNav = false }: { siteNav?: boolean }) {
         <Navigation />
       ) : (
         <>
-          {promo && (
-            <p className="bg-[#FFD700] px-3 py-1.5 text-center font-condensed text-xs font-bold uppercase tracking-[0.12em] text-untamed-black sm:text-sm">
-              Holiday Blast: free shipping on {HOLIDAY_PROMO.freeShippingBoxes}+ boxes
-              <span className="hidden sm:inline">. No code needed.</span>
-            </p>
-          )}
+          <p className="bg-[#FFD700] px-3 py-1.5 text-center font-condensed text-xs font-bold uppercase tracking-[0.12em] text-untamed-black sm:text-sm">
+            Free shipping on {FREE_SHIPPING.boxes}+ boxes
+            <span className="hidden sm:inline">. No code needed.</span>
+          </p>
 
           {/* Slim header: logo and cart only, nothing to wander off to */}
           <header className="border-b border-white/10">
@@ -296,8 +290,8 @@ export function PickYourFour({ siteNav = false }: { siteNav?: boolean }) {
           <div className="mx-auto max-w-3xl lg:max-w-7xl">
             <h1 className="text-center font-condensed text-[2.6rem] font-bold uppercase leading-[0.92] text-white sm:text-6xl lg:text-7xl">
               Pick any four.
-              <span className="block whitespace-nowrap font-headline text-[2.1rem] text-holiday-foil sm:text-6xl">
-                {promo ? 'We ship them free.' : 'Mix them your way.'}
+              <span className="block whitespace-nowrap font-headline text-[2.1rem] text-foil sm:text-6xl">
+                We ship them free.
               </span>
             </h1>
             <p className="mt-3 text-center text-sm text-untamed-white-muted sm:text-base">
@@ -484,18 +478,18 @@ export function PickYourFour({ siteNav = false }: { siteNav?: boolean }) {
             </div>
               {/* Locked and grey until the fourth box, then it pops gold */}
               <motion.div
-                key={capOn ? 'on' : 'locked'}
-                initial={reduceMotion || !capOn ? false : { scale: 0.4, rotate: -8 }}
+                key={freeShipping ? 'on' : 'locked'}
+                initial={reduceMotion || !freeShipping ? false : { scale: 0.4, rotate: -8 }}
                 animate={{ scale: 1, rotate: 0 }}
                 transition={{ type: 'spring', stiffness: 380, damping: 11 }}
                 className={`relative flex min-h-16 w-[4.25rem] shrink-0 flex-col items-center justify-center gap-0.5 rounded-lg px-1.5 text-center font-condensed font-bold uppercase leading-none tracking-wider sm:w-24 lg:min-h-0 lg:h-14 lg:w-auto lg:flex-row lg:gap-2.5 ${
-                  capOn
+                  freeShipping
                     ? 'bg-[#FFD700] text-untamed-black shadow-[0_0_32px_rgba(255,215,0,0.6)]'
                     : 'border border-dashed border-white/15 bg-white/[0.03] text-white/40'
                 }`}
                 aria-live="polite"
               >
-                {capOn && !reduceMotion && (
+                {freeShipping && !reduceMotion && (
                   <motion.span
                     className="pointer-events-none absolute inset-0 rounded-lg"
                     // A spreading shadow, not a scaled box: shadows never widen the page.
@@ -505,11 +499,11 @@ export function PickYourFour({ siteNav = false }: { siteNav?: boolean }) {
                     aria-hidden="true"
                   />
                 )}
-                {capOn ? (
+                {freeShipping ? (
                   <>
                     <Truck className="h-5 w-5 lg:h-6 lg:w-6" aria-hidden="true" />
-                    <span className="text-base sm:text-lg lg:hidden">{promo ? 'Free' : 'Ships'}</span>
-                    <span className="hidden text-xl lg:inline">{promo ? 'Free shipping unlocked' : 'Ready to ship'}</span>
+                    <span className="text-base sm:text-lg lg:hidden">Free</span>
+                    <span className="hidden text-xl lg:inline">Free shipping unlocked</span>
                   </>
                 ) : (
                   <>
@@ -518,7 +512,7 @@ export function PickYourFour({ siteNav = false }: { siteNav?: boolean }) {
                       {capRemaining} more
                     </span>
                     <span className="hidden text-base lg:inline">
-                      {promo ? 'Free shipping locked' : 'Not enough yet'} &bull; {capRemaining} more{' '}
+                      Free shipping locked &bull; {capRemaining} more{' '}
                       {capRemaining === 1 ? 'box' : 'boxes'}
                     </span>
                   </>
@@ -535,19 +529,17 @@ export function PickYourFour({ siteNav = false }: { siteNav?: boolean }) {
                     </span>
                     {count > PACK_SIZE ? ` (+${count - PACK_SIZE} past the four)` : ''}
                   </>
-                ) : promo ? (
+                ) : (
                   <>
                     <span className="font-semibold text-untamed-white">
                       {PACK_SIZE} boxes = ${(PACK_SIZE * box.priceCents) / 100}
                     </span>
-                    , which clears the ${HOLIDAY_PROMO.freeShippingThreshold} free shipping mark.{' '}
+                    , which clears the ${FREE_SHIPPING.threshold} free shipping mark.{' '}
                     <a href={`#${SHIP_CHECK_ID}`} className="underline decoration-dotted underline-offset-4 hover:text-white">
-                      Ships to {HOLIDAY_PROMO.shippingRegion}
+                      Ships to {FREE_SHIPPING.region}
                     </a>
-                    . {HOLIDAY_PROMO.autoApplyNote}
+                    . {FREE_SHIPPING.autoApplyNote}
                   </>
-                ) : (
-                  'Tap a flavor to add a box.'
                 )}
               </p>
               <span className="flex shrink-0 items-center gap-3">
@@ -583,8 +575,8 @@ export function PickYourFour({ siteNav = false }: { siteNav?: boolean }) {
             </h2>
             <p className="mt-1 max-w-2xl text-sm text-untamed-white-muted">
               Each one is {PACK_SIZE} boxes, already picked for you. Every box is a {CANS_PER_BOX}-pack of cans, so
-              you get {PACK_SIZE * CANS_PER_BOX} cans for ${packPrice}
-              {promo ? ', shipped free' : ''}. One tap puts all {PACK_SIZE} boxes in your cart.
+              you get {PACK_SIZE * CANS_PER_BOX} cans for ${packPrice},
+              shipped free. One tap puts all {PACK_SIZE} boxes in your cart.
             </p>
             <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4 lg:gap-5">
               {AVAILABLE_MIXED_PACKS.map((pack, index) => {
@@ -690,7 +682,7 @@ export function PickYourFour({ siteNav = false }: { siteNav?: boolean }) {
                         <span className="font-semibold text-untamed-white">
                           {packDrinks.length} boxes &bull; {packDrinks.length * CANS_PER_BOX} cans &bull; {packMartinis} martinis
                         </span>
-                        {promo ? ' • Ships free' : ''}
+                        {' • Ships free'}
                       </p>
                       <button
                         type="button"
@@ -740,7 +732,7 @@ export function PickYourFour({ siteNav = false }: { siteNav?: boolean }) {
                 ['3', 'steps: chill, shake, pour'],
               ].map(([value, label]) => (
                 <div key={label} className="px-2">
-                  <dt className="font-headline text-3xl leading-none text-holiday-foil">{value}</dt>
+                  <dt className="font-headline text-3xl leading-none text-foil">{value}</dt>
                   <dd className="mt-1 text-xs leading-snug text-untamed-white-muted">{label}</dd>
                 </div>
               ))}

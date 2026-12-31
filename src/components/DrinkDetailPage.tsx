@@ -11,7 +11,7 @@ import { ProductGallery } from '@/components/ProductGallery'
 import { LowStockBadge } from '@/components/LowStockBadge'
 import { SoldOutBadge } from '@/components/SoldOutBadge'
 import { ShippingRates } from '@/components/ShippingRates'
-import { HolidayShippingCallout } from '@/components/holiday/HolidayShippingCallout'
+import { FreeShippingCallout } from '@/components/free-shipping/FreeShippingCallout'
 import { ShippingStates } from '@/components/ShippingStates'
 import { drinks } from '@/lib/drinks'
 import { siteAssetAbsoluteUrl } from '@/lib/site-assets'
@@ -108,7 +108,7 @@ export function DrinkDetailPage({ drink }: DrinkDetailPageProps) {
 
                 {/* Add to Cart */}
                 <div className="mt-8">
-                  <HolidayShippingCallout />
+                  <FreeShippingCallout />
                   {!drink.outOfStock && drink.lowStock && (
                     <p className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-sm text-amber-300">
                       <LowStockBadge />

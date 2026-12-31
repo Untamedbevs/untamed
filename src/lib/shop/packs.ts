@@ -1,7 +1,7 @@
 /**
  * Build Your Pack: preset box combinations for the pack builder landing page.
  * A "box" is one 4-can box of a single flavor; a pack is PACK_SIZE boxes, which
- * is the count that clears the free-shipping threshold (see lib/promo/holiday).
+ * is the count that clears the free-shipping threshold (see lib/shop/free-shipping).
  * `boxes` lists drink slugs from lib/drinks, one entry per box.
  */
 
